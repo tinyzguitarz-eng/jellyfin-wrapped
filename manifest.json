@@ -1,0 +1,18 @@
+﻿{
+    "name":  "Jellyfin Wrapped",
+    "owner":  "tinyzguitarz-eng",
+    "description":  "Generates personalized per-user Jellyfin Wrapped videos powered by Tracearr and surfaces them as a native Jellyfin Channel (works in Moonfin, TV apps, mobile, and web).",
+    "versions":  [
+                     {
+                         "changelog":  "Initial beta release (v0.1.0-beta.1): Tracearr Public API v2 integration, per-user native Jellyfin Channel (IChannel), 1080p MP4 video generator, and dashboard config page.",
+                         "version":  "0.1.0.0",
+                         "checksum":  "898cf33baa083305f9ee23b3d6251507",
+                         "timestamp":  "2026-12-11T12:45:45Z",
+                         "targetAbi":  "12.0.0.0",
+                         "sourceUrl":  "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.1.0-beta.1/jellyfin-wrapped_0.1.0.0-beta.1.zip"
+                     }
+                 ],
+    "category":  "General",
+    "overview":  "Personalized per-user Jellyfin Wrapped videos powered by Tracearr.",
+    "guid":  "7f4c8b12-9a3d-4e61-b8f5-2d1c9e40a6b3"
+}

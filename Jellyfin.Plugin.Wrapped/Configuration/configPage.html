@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Jellyfin Wrapped</title>
+</head>
+<body>
+    <div id="JellyfinWrappedConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="JellyfinWrappedConfigForm">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h2 class="sectionTitle">Jellyfin Wrapped (Beta)</h2>
+                    </div>
+                    <p style="opacity: 0.85; margin-bottom: 1.5em;">
+                        Generates personalized per-user Wrapped videos using your Tracearr watch history and publishes them as a native Jellyfin Channel (works in Moonfin, TV apps, mobile, and web).
+                    </p>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="TracearrUrl">Tracearr Base URL</label>
+                        <input id="TracearrUrl" name="TracearrUrl" type="url" is="emby-input" placeholder="http://tracearr:3000" />
+                        <div class="fieldDescription">Full URL to your Tracearr instance (no trailing slash needed).</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="TracearrApiKey">Tracearr Public API Key</label>
+                        <input id="TracearrApiKey" name="TracearrApiKey" type="password" is="emby-input" placeholder="trr_pub_..." />
+                        <div class="fieldDescription">Generate a Public API key in Tracearr under Settings &rarr; Public API.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="TracearrServerId">Tracearr Server ID (Optional)</label>
+                        <input id="TracearrServerId" name="TracearrServerId" type="text" is="emby-input" placeholder="Leave blank for all servers" />
+                        <div class="fieldDescription">Optional UUID to limit stats to one Tracearr server.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="WrappedYear">Wrapped Year</label>
+                        <input id="WrappedYear" name="WrappedYear" type="number" is="emby-input" min="0" max="2100" />
+                        <div class="fieldDescription">Set to 0 to automatically use the current year.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ChannelName">Channel Name</label>
+                        <input id="ChannelName" name="ChannelName" type="text" is="emby-input" />
+                        <div class="fieldDescription">How the channel appears in Jellyfin &amp; Moonfin (default: Jellyfin Wrapped).</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="SlideDurationSeconds">Seconds Per Slide</label>
+                        <input id="SlideDurationSeconds" name="SlideDurationSeconds" type="number" is="emby-input" min="2" max="15" />
+                        <div class="fieldDescription">How long each stat slide stays on screen (2–15 seconds, default: 5).</div>
+                    </div>
+
+                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin-top: 1.5em;">
+                        <button is="emby-button" type="submit" class="raised button-submit">
+                            <span>Save</span>
+                        </button>
+                        <button is="emby-button" type="button" id="BtnTestConnection" class="raised">
+                            <span>Test Tracearr Connection</span>
+                        </button>
+                        <button is="emby-button" type="button" id="BtnRegenerate" class="raised">
+                            <span>Generate All Wrapped Videos Now</span>
+                        </button>
+                    </div>
+
+                    <pre id="WrappedStatusOutput" style="margin-top: 1.5em; padding: 1em; background: rgba(0,0,0,0.3); border-radius: 6px; display: none; white-space: pre-wrap;"></pre>
+                </form>
+            </div>
+        </div>
+
+        <script type="text/javascript">
+            (function () {
+                const pluginId = '7f4c8b12-9a3d-4e61-b8f5-2d1c9e40a6b3';
+                const page = document.querySelector('#JellyfinWrappedConfigPage');
+                const statusEl = document.querySelector('#WrappedStatusOutput');
+
+                function showStatus(text) {
+                    statusEl.style.display = 'block';
+                    statusEl.textContent = text;
+                }
+
+                page.addEventListener('pageshow', function () {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        document.querySelector('#TracearrUrl').value = config.TracearrUrl || '';
+                        document.querySelector('#TracearrApiKey').value = config.TracearrApiKey || '';
+                        document.querySelector('#TracearrServerId').value = config.TracearrServerId || '';
+                        document.querySelector('#WrappedYear').value = config.WrappedYear ?? 0;
+                        document.querySelector('#ChannelName').value = config.ChannelName || 'Jellyfin Wrapped';
+                        document.querySelector('#SlideDurationSeconds').value = config.SlideDurationSeconds || 5;
+                        Dashboard.hideLoadingMsg();
+                    });
+                });
+
+                document.querySelector('#JellyfinWrappedConfigForm').addEventListener('submit', function (e) {
+                    e.preventDefault();
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                        config.TracearrUrl = document.querySelector('#TracearrUrl').value.trim();
+                        config.TracearrApiKey = document.querySelector('#TracearrApiKey').value.trim();
+                        config.TracearrServerId = document.querySelector('#TracearrServerId').value.trim();
+                        config.WrappedYear = parseInt(document.querySelector('#WrappedYear').value, 10) || 0;
+                        config.ChannelName = document.querySelector('#ChannelName').value.trim() || 'Jellyfin Wrapped';
+                        config.SlideDurationSeconds = parseInt(document.querySelector('#SlideDurationSeconds').value, 10) || 5;
+                        ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                            Dashboard.processPluginConfigurationUpdateResult(result);
+                        });
+                    });
+                });
+
+                document.querySelector('#BtnTestConnection').addEventListener('click', function () {
+                    showStatus('Testing connection to Tracearr...');
+                    ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('JellyfinWrapped/TestConnection'),
+                        contentType: 'application/json',
+                        data: JSON.stringify({
+                            TracearrUrl: document.querySelector('#TracearrUrl').value.trim(),
+                            TracearrApiKey: document.querySelector('#TracearrApiKey').value.trim()
+                        }),
+                        dataType: 'json'
+                    }).then(function (res) {
+                        showStatus((res.success ? 'SUCCESS: ' : 'ERROR: ') + res.message);
+                    }).catch(function (err) {
+                        showStatus('Request failed: ' + (err.statusText || err));
+                    });
+                });
+
+                document.querySelector('#BtnRegenerate').addEventListener('click', function () {
+                    showStatus('Generating Wrapped videos for all users (this may take a moment)...');
+                    ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('JellyfinWrapped/Regenerate'),
+                        dataType: 'json'
+                    }).then(function (res) {
+                        showStatus(JSON.stringify(res, null, 2));
+                    }).catch(function (err) {
+                        showStatus('Generation failed: ' + (err.statusText || err));
+                    });
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>

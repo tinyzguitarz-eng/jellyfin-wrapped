@@ -1,0 +1,21 @@
+---
+name: "Jellyfin Wrapped"
+guid: "7f4c8b12-9a3d-4e61-b8f5-2d1c9e40a6b3"
+version: "0.1.0.0"
+targetAbi: "12.0.0.0"
+framework: "net10.0"
+overview: "Personalized per-user Jellyfin Wrapped videos powered by Tracearr, delivered as a native Jellyfin Channel."
+description: >
+  Generates stylized per-user yearly Wrapped videos from your Tracearr watch history and surfaces them through a native Jellyfin Channel (IChannel) so they appear across Moonfin, Apple TV, Android TV, mobile apps, and Jellyfin Web.
+category: "General"
+artifacts:
+  - "Jellyfin.Plugin.Wrapped.dll"
+  - "SixLabors.ImageSharp.dll"
+  - "SixLabors.ImageSharp.Drawing.dll"
+  - "SixLabors.Fonts.dll"
+changelog: >
+  Initial beta release (v0.1.0-beta.1):
+  - Tracearr Public API v2 integration (users, history, stats)
+  - Per-user native Jellyfin Channel (IChannel + IHasCacheKey)
+  - Stylized 1080p MP4 Wrapped video generator using ImageSharp + Jellyfin FFmpeg
+  - Dashboard config page with Test Connection and Generate Now actions
