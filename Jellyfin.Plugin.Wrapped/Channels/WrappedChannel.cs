@@ -13,8 +13,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Wrapped.Channels;
 
 /// <summary>
-/// Native Jellyfin Channel (IChannel) that surfaces each user's personalized Wrapped video.
-/// Works across Jellyfin Web, Moonfin, Apple TV, Android TV, Swiftfin, and all standard clients.
+/// Native Jellyfin Channel (IChannel) that surfaces each user's personalized Wrapped video
+/// once the admin has sent/published it (immediately or via a scheduled send time).
 /// </summary>
 public class WrappedChannel : IChannel, IHasCacheKey, IRequiresMediaInfoCallback
 {
@@ -63,21 +63,39 @@ public class WrappedChannel : IChannel, IHasCacheKey, IRequiresMediaInfoCallback
     }
 
     /// <inheritdoc />
-    public bool IsEnabledFor(string userId) => true;
+    public bool IsEnabledFor(string userId)
+    {
+        var config = Plugin.Instance?.Configuration;
+        if (config is null || !Guid.TryParse(userId, out var userGuid))
+        {
+            return false;
+        }
+
+        if (!config.IsUserPublished(userGuid))
+        {
+            return false;
+        }
+
+        var year = config.GetEffectiveYear();
+        return File.Exists(WrappedVideoGenerator.GetVideoPath(year, userGuid));
+    }
 
     /// <inheritdoc />
     public string? GetCacheKey(string? userId)
     {
-        var year = Plugin.Instance?.Configuration.GetEffectiveYear() ?? DateTime.UtcNow.Year;
-        return $"{userId ?? "anon"}_{year}_{DataVersion}";
+        var config = Plugin.Instance?.Configuration;
+        var year = config?.GetEffectiveYear() ?? DateTime.UtcNow.Year;
+        var visible = !string.IsNullOrWhiteSpace(userId) && (config?.IsUserPublished(userId) ?? false);
+        return $"{userId ?? "anon"}_{year}_{DataVersion}_{(visible ? "pub" : "hidden")}";
     }
 
     /// <inheritdoc />
     public async Task<ChannelItemResult> GetChannelItems(InternalChannelItemQuery query, CancellationToken cancellationToken)
     {
-        var year = Plugin.Instance?.Configuration.GetEffectiveYear() ?? DateTime.UtcNow.Year;
+        var config = Plugin.Instance?.Configuration;
+        var year = config?.GetEffectiveYear() ?? DateTime.UtcNow.Year;
 
-        if (query.UserId == Guid.Empty)
+        if (config is null || query.UserId == Guid.Empty || !config.IsUserPublished(query.UserId))
         {
             return new ChannelItemResult { Items = [], TotalRecordCount = 0 };
         }
@@ -93,17 +111,11 @@ public class WrappedChannel : IChannel, IHasCacheKey, IRequiresMediaInfoCallback
 
         if (!File.Exists(videoPath) || stats is null)
         {
-            try
-            {
-                stats = await _videoGenerator
-                    .GenerateForUserAsync(user.Id, user.Username, year, null, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to generate Wrapped video on-demand for {Username}", user.Username);
-                return new ChannelItemResult { Items = [], TotalRecordCount = 0 };
-            }
+            _logger.LogDebug(
+                "Wrapped video not yet generated for published user {Username} ({Year})",
+                user.Username,
+                year);
+            return new ChannelItemResult { Items = [], TotalRecordCount = 0 };
         }
 
         var itemId = $"{year}_{user.Id:N}";

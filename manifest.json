@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.2.0.0",
+        "changelog": "v0.2.0-beta.1: Select specific users to generate Wrapped for, keep generated videos hidden as Drafts until sent, Send Now / Hide per user, and schedule an automatic send date/time.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.0-beta.1/jellyfin-wrapped_0.2.0.0-beta.1.zip",
+        "checksum": "a0c764565fbdacc798157d9b1e27d644",
+        "timestamp": "2026-12-11T19:18:53Z"
+      },
+      {
         "version": "0.1.0.0",
         "changelog": "Initial beta release (v0.1.0-beta.1): Tracearr Public API v2 integration, per-user native Jellyfin Channel (IChannel), 1080p MP4 video generator, and dashboard config page.",
         "targetAbi": "12.0.0.0",

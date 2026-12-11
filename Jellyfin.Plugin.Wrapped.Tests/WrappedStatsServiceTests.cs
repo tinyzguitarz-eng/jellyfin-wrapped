@@ -1,3 +1,4 @@
+using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Models;
 using Jellyfin.Plugin.Wrapped.Services;
 using Xunit;
@@ -61,7 +62,7 @@ public class WrappedStatsServiceTests
             TotalPlays = 42,
             MoviesWatched = 12,
             EpisodesWatched = 30,
-            TotalWatchTimeMs = 36_000_000, // 10h
+            TotalWatchTimeMs = 36_000_000,
             TopShows = [new RankedStatItem { Name = "Severance", Count = 10, WatchTimeMs = 18_000_000 }],
             TopMovies = [new RankedStatItem { Name = "Dune: Part Two (2024)", Count = 2, WatchTimeMs = 10_000_000 }],
             TopGenres = [new RankedStatItem { Name = "Sci-Fi", Count = 25 }],
@@ -76,5 +77,46 @@ public class WrappedStatsServiceTests
         Assert.Contains("Sci-Fi", overview);
         Assert.Contains("Moonfin", overview);
         Assert.Contains("November", overview);
+    }
+
+    [Fact]
+    public void IsUserPublished_HiddenByDefaultUntilExplicitlySent()
+    {
+        var userA = Guid.NewGuid();
+        var userB = Guid.NewGuid();
+        var config = new PluginConfiguration
+        {
+            SelectedUserIds = [PluginConfiguration.NormalizeUserId(userA), PluginConfiguration.NormalizeUserId(userB)]
+        };
+
+        Assert.False(config.IsUserPublished(userA));
+        Assert.False(config.IsUserPublished(userB));
+
+        config.PublishedUserIds.Add(PluginConfiguration.NormalizeUserId(userA));
+
+        Assert.True(config.IsUserPublished(userA));
+        Assert.False(config.IsUserPublished(userB));
+    }
+
+    [Fact]
+    public void IsUserPublished_RespectsScheduledPublishUtcAndSelection()
+    {
+        var selectedUser = Guid.NewGuid();
+        var unselectedUser = Guid.NewGuid();
+        var scheduled = new DateTime(2026, 12, 25, 14, 0, 0, DateTimeKind.Utc);
+
+        var config = new PluginConfiguration
+        {
+            SelectedUserIds = [PluginConfiguration.NormalizeUserId(selectedUser)],
+            ScheduledPublishUtc = scheduled
+        };
+
+        // Before scheduled time -> hidden
+        Assert.False(config.IsUserPublished(selectedUser, scheduled.AddMinutes(-1)));
+        Assert.False(config.IsUserPublished(unselectedUser, scheduled.AddMinutes(-1)));
+
+        // At/after scheduled time -> visible only for selected users
+        Assert.True(config.IsUserPublished(selectedUser, scheduled));
+        Assert.False(config.IsUserPublished(unselectedUser, scheduled));
     }
 }

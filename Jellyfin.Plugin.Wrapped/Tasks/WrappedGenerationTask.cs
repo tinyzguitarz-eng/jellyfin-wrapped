@@ -1,4 +1,5 @@
 using System.Globalization;
+using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Services;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Tasks;
@@ -7,7 +8,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Wrapped.Tasks;
 
 /// <summary>
-/// Scheduled task that generates personalized Wrapped videos for all Jellyfin users.
+/// Scheduled task that generates personalized Wrapped videos for selected Jellyfin users.
 /// </summary>
 public class WrappedGenerationTask : IScheduledTask
 {
@@ -35,7 +36,7 @@ public class WrappedGenerationTask : IScheduledTask
     public string Key => "JellyfinWrappedGenerate";
 
     /// <inheritdoc />
-    public string Description => "Fetches yearly watch stats from Tracearr and generates personalized Wrapped videos for every Jellyfin user.";
+    public string Description => "Fetches yearly watch stats from Tracearr and generates personalized Wrapped videos for selected Jellyfin users.";
 
     /// <inheritdoc />
     public string Category => "Jellyfin Wrapped";
@@ -55,8 +56,16 @@ public class WrappedGenerationTask : IScheduledTask
         }
 
         var year = config.GetEffectiveYear();
-        var users = _userManager.GetUsers().ToList();
-        if (users.Count == 0)
+        var allUsers = _userManager.GetUsers().ToList();
+        var selectedSet = config.SelectedUserIds
+            .Select(PluginConfiguration.NormalizeUserId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var targetUsers = selectedSet.Count > 0
+            ? allUsers.Where(u => selectedSet.Contains(PluginConfiguration.NormalizeUserId(u.Id))).ToList()
+            : allUsers;
+
+        if (targetUsers.Count == 0)
         {
             progress.Report(100);
             return;
@@ -66,10 +75,10 @@ public class WrappedGenerationTask : IScheduledTask
             .GetUsersAsync(config.TracearrUrl, config.TracearrApiKey, cancellationToken)
             .ConfigureAwait(false);
 
-        for (int i = 0; i < users.Count; i++)
+        for (int i = 0; i < targetUsers.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var user = users[i];
+            var user = targetUsers[i];
             try
             {
                 await _videoGenerator
@@ -81,7 +90,7 @@ public class WrappedGenerationTask : IScheduledTask
                 _logger.LogError(ex, "Failed to generate Wrapped for user {Username}", user.Username);
             }
 
-            progress.Report(((i + 1) / (double)users.Count) * 100.0);
+            progress.Report(((i + 1) / (double)targetUsers.Count) * 100.0);
         }
 
         // Bump DataVersion so Jellyfin invalidates channel item cache

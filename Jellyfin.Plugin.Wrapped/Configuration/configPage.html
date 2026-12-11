@@ -5,7 +5,7 @@
     <title>Jellyfin Wrapped</title>
 </head>
 <body>
-    <div id="JellyfinWrappedConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+    <div id="JellyfinWrappedConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
         <div data-role="content">
             <div class="content-primary">
                 <form id="JellyfinWrappedConfigForm">
@@ -52,19 +52,77 @@
                         <div class="fieldDescription">How long each stat slide stays on screen (2–15 seconds, default: 5).</div>
                     </div>
 
-                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin-top: 1.5em;">
+                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin: 1.25em 0 2em 0;">
                         <button is="emby-button" type="submit" class="raised button-submit">
-                            <span>Save</span>
+                            <span>Save Settings</span>
                         </button>
                         <button is="emby-button" type="button" id="BtnTestConnection" class="raised">
                             <span>Test Tracearr Connection</span>
                         </button>
-                        <button is="emby-button" type="button" id="BtnRegenerate" class="raised">
-                            <span>Generate All Wrapped Videos Now</span>
+                    </div>
+
+                    <hr style="opacity: 0.2; margin: 2em 0;" />
+
+                    <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between; flex-wrap: wrap; gap: 0.75em;">
+                        <h3 class="sectionTitle" style="margin: 0;">1. Select Users &amp; Generate Wrapped</h3>
+                        <div style="display: flex; gap: 0.5em;">
+                            <button is="emby-button" type="button" id="BtnSelectAll" class="raised">
+                                <span>Select All</span>
+                            </button>
+                            <button is="emby-button" type="button" id="BtnSelectNone" class="raised">
+                                <span>Select None</span>
+                            </button>
+                            <button is="emby-button" type="button" id="BtnRefreshUsers" class="raised">
+                                <span>Refresh List</span>
+                            </button>
+                        </div>
+                    </div>
+                    <p style="opacity: 0.8; margin: 0.5em 0 1em 0;">
+                        Choose which users to generate a Wrapped for. Generated videos stay <strong>hidden (Draft)</strong> until you send them below.
+                    </p>
+
+                    <div id="WrappedUsersList" style="border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; padding: 0.75em 1em; background: rgba(0,0,0,0.2); margin-bottom: 1.25em;">
+                        Loading users...
+                    </div>
+
+                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin-bottom: 2em;">
+                        <button is="emby-button" type="button" id="BtnRegenerate" class="raised button-submit">
+                            <span>Generate Wrapped for Selected Users</span>
                         </button>
                     </div>
 
-                    <pre id="WrappedStatusOutput" style="margin-top: 1.5em; padding: 1em; background: rgba(0,0,0,0.3); border-radius: 6px; display: none; white-space: pre-wrap;"></pre>
+                    <hr style="opacity: 0.2; margin: 2em 0;" />
+
+                    <h3 class="sectionTitle" style="margin-bottom: 0.5em;">2. Send Wrapped (Control Visibility)</h3>
+                    <p style="opacity: 0.8; margin: 0 0 1em 0;">
+                        Users will only see their Wrapped channel in Jellyfin and Moonfin after you click <strong>Send Now</strong> or once your <strong>Scheduled Send</strong> time arrives.
+                    </p>
+
+                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin-bottom: 1.5em;">
+                        <button is="emby-button" type="button" id="BtnSendNow" class="raised button-submit">
+                            <span>Send Now to Selected Users</span>
+                        </button>
+                        <button is="emby-button" type="button" id="BtnUnsend" class="raised">
+                            <span>Hide / Unsend for Selected Users</span>
+                        </button>
+                    </div>
+
+                    <div class="inputContainer" style="max-width: 420px;">
+                        <label class="inputLabel inputLabelUnfocused" for="ScheduledPublishLocal">Scheduled Send Date &amp; Time (Your Local Time)</label>
+                        <input id="ScheduledPublishLocal" type="datetime-local" style="width: 100%; padding: 0.6em; border-radius: 4px; background: rgba(255,255,255,0.08); color: inherit; border: 1px solid rgba(255,255,255,0.2);" />
+                        <div class="fieldDescription" id="ScheduleStatusLabel">No scheduled send time set.</div>
+                    </div>
+
+                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin-bottom: 1.5em;">
+                        <button is="emby-button" type="button" id="BtnSaveSchedule" class="raised">
+                            <span>Save Schedule</span>
+                        </button>
+                        <button is="emby-button" type="button" id="BtnClearSchedule" class="raised">
+                            <span>Clear Schedule</span>
+                        </button>
+                    </div>
+
+                    <pre id="WrappedStatusOutput" style="margin-top: 1.5em; padding: 1em; background: rgba(0,0,0,0.35); border-radius: 6px; display: none; white-space: pre-wrap;"></pre>
                 </form>
             </div>
         </div>
@@ -74,10 +132,87 @@
                 const pluginId = '7f4c8b12-9a3d-4e61-b8f5-2d1c9e40a6b3';
                 const page = document.querySelector('#JellyfinWrappedConfigPage');
                 const statusEl = document.querySelector('#WrappedStatusOutput');
+                const usersListEl = document.querySelector('#WrappedUsersList');
+                const scheduleInput = document.querySelector('#ScheduledPublishLocal');
+                const scheduleLabel = document.querySelector('#ScheduleStatusLabel');
 
                 function showStatus(text) {
                     statusEl.style.display = 'block';
                     statusEl.textContent = text;
+                }
+
+                function getCheckedUserIds() {
+                    const boxes = usersListEl.querySelectorAll('input[type="checkbox"][data-user-id]');
+                    const ids = [];
+                    boxes.forEach(function (cb) {
+                        if (cb.checked) {
+                            ids.push(cb.getAttribute('data-user-id'));
+                        }
+                    });
+                    return ids;
+                }
+
+                function toLocalDatetimeInputValue(isoUtc) {
+                    if (!isoUtc) return '';
+                    const d = new Date(isoUtc);
+                    if (isNaN(d.getTime())) return '';
+                    const pad = function (n) { return String(n).padStart(2, '0'); };
+                    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+                }
+
+                function renderUsers(res) {
+                    if (res.scheduledPublishUtc) {
+                        scheduleInput.value = toLocalDatetimeInputValue(res.scheduledPublishUtc);
+                        scheduleLabel.textContent = 'Scheduled to auto-send at: ' + new Date(res.scheduledPublishUtc).toLocaleString();
+                    } else {
+                        scheduleInput.value = '';
+                        scheduleLabel.textContent = 'No scheduled send time set.';
+                    }
+
+                    if (!res.users || res.users.length === 0) {
+                        usersListEl.innerHTML = '<div style="opacity:0.75;">No Jellyfin users found.</div>';
+                        return;
+                    }
+
+                    let html = '<div style="display:flex; flex-direction:column; gap:0.6em;">';
+                    res.users.forEach(function (u) {
+                        let badgeColor = '#64748b';
+                        let badgeText = 'Not Generated';
+                        if (u.canSeeNow) {
+                            badgeColor = '#10b981';
+                            badgeText = 'Sent (Visible)';
+                        } else if (u.generated) {
+                            badgeColor = '#f59e0b';
+                            badgeText = 'Draft (Hidden)';
+                        }
+
+                        const statsInfo = u.generated
+                            ? '<span style="opacity:0.8; font-size:0.9em; margin-left:0.75em;">' + u.plays + ' plays &bull; ' + u.hours + 'h</span>'
+                            : '';
+
+                        html += '<label style="display:flex; align-items:center; justify-content:space-between; padding:0.45em 0.5em; border-radius:4px; background:rgba(255,255,255,0.04); cursor:pointer;">'
+                            + '<span style="display:flex; align-items:center; gap:0.65em;">'
+                            + '<input type="checkbox" data-user-id="' + u.id + '" ' + (u.selected ? 'checked' : '') + ' style="width:18px; height:18px; cursor:pointer;" />'
+                            + '<strong>' + u.username + '</strong>'
+                            + statsInfo
+                            + '</span>'
+                            + '<span style="padding:0.2em 0.65em; border-radius:999px; font-size:0.82em; font-weight:600; background:' + badgeColor + '; color:#fff;">' + badgeText + '</span>'
+                            + '</label>';
+                    });
+                    html += '</div>';
+                    usersListEl.innerHTML = html;
+                }
+
+                function loadUsers() {
+                    return ApiClient.ajax({
+                        type: 'GET',
+                        url: ApiClient.getUrl('JellyfinWrapped/Users'),
+                        dataType: 'json'
+                    }).then(function (res) {
+                        renderUsers(res);
+                    }).catch(function (err) {
+                        usersListEl.textContent = 'Failed to load users: ' + (err.statusText || err);
+                    });
                 }
 
                 page.addEventListener('pageshow', function () {
@@ -89,6 +224,8 @@
                         document.querySelector('#WrappedYear').value = config.WrappedYear ?? 0;
                         document.querySelector('#ChannelName').value = config.ChannelName || 'Jellyfin Wrapped';
                         document.querySelector('#SlideDurationSeconds').value = config.SlideDurationSeconds || 5;
+                        return loadUsers();
+                    }).finally(function () {
                         Dashboard.hideLoadingMsg();
                     });
                 });
@@ -103,10 +240,24 @@
                         config.WrappedYear = parseInt(document.querySelector('#WrappedYear').value, 10) || 0;
                         config.ChannelName = document.querySelector('#ChannelName').value.trim() || 'Jellyfin Wrapped';
                         config.SlideDurationSeconds = parseInt(document.querySelector('#SlideDurationSeconds').value, 10) || 5;
+                        config.SelectedUserIds = getCheckedUserIds();
                         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                             Dashboard.processPluginConfigurationUpdateResult(result);
+                            loadUsers();
                         });
                     });
+                });
+
+                document.querySelector('#BtnSelectAll').addEventListener('click', function () {
+                    usersListEl.querySelectorAll('input[type="checkbox"][data-user-id]').forEach(function (cb) { cb.checked = true; });
+                });
+
+                document.querySelector('#BtnSelectNone').addEventListener('click', function () {
+                    usersListEl.querySelectorAll('input[type="checkbox"][data-user-id]').forEach(function (cb) { cb.checked = false; });
+                });
+
+                document.querySelector('#BtnRefreshUsers').addEventListener('click', function () {
+                    loadUsers();
                 });
 
                 document.querySelector('#BtnTestConnection').addEventListener('click', function () {
@@ -128,16 +279,82 @@
                 });
 
                 document.querySelector('#BtnRegenerate').addEventListener('click', function () {
-                    showStatus('Generating Wrapped videos for all users (this may take a moment)...');
+                    const userIds = getCheckedUserIds();
+                    if (userIds.length === 0) {
+                        showStatus('Please select at least one user first.');
+                        return;
+                    }
+                    showStatus('Generating Wrapped videos for ' + userIds.length + ' selected user(s)...');
                     ApiClient.ajax({
                         type: 'POST',
                         url: ApiClient.getUrl('JellyfinWrapped/Regenerate'),
+                        contentType: 'application/json',
+                        data: JSON.stringify({ UserIds: userIds }),
                         dataType: 'json'
                     }).then(function (res) {
                         showStatus(JSON.stringify(res, null, 2));
+                        loadUsers();
                     }).catch(function (err) {
                         showStatus('Generation failed: ' + (err.statusText || err));
                     });
+                });
+
+                function callPublish(payload, workingMsg) {
+                    showStatus(workingMsg);
+                    ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('JellyfinWrapped/Publish'),
+                        contentType: 'application/json',
+                        data: JSON.stringify(payload),
+                        dataType: 'json'
+                    }).then(function (res) {
+                        showStatus(res.message || JSON.stringify(res, null, 2));
+                        loadUsers();
+                    }).catch(function (err) {
+                        showStatus('Action failed: ' + (err.statusText || err));
+                    });
+                }
+
+                document.querySelector('#BtnSendNow').addEventListener('click', function () {
+                    const userIds = getCheckedUserIds();
+                    if (userIds.length === 0) {
+                        showStatus('Please select at least one user to send to.');
+                        return;
+                    }
+                    callPublish({ Action: 'send', UserIds: userIds }, 'Sending Wrapped to selected user(s)...');
+                });
+
+                document.querySelector('#BtnUnsend').addEventListener('click', function () {
+                    const userIds = getCheckedUserIds();
+                    if (userIds.length === 0) {
+                        showStatus('Please select at least one user to hide.');
+                        return;
+                    }
+                    callPublish({ Action: 'unsend', UserIds: userIds }, 'Hiding Wrapped for selected user(s)...');
+                });
+
+                document.querySelector('#BtnSaveSchedule').addEventListener('click', function () {
+                    const raw = scheduleInput.value;
+                    if (!raw) {
+                        showStatus('Pick a date and time first, or click Clear Schedule.');
+                        return;
+                    }
+                    const dt = new Date(raw);
+                    if (isNaN(dt.getTime())) {
+                        showStatus('Invalid date/time selected.');
+                        return;
+                    }
+                    callPublish(
+                        { Action: 'schedule', UserIds: getCheckedUserIds(), ScheduledPublishUtc: dt.toISOString() },
+                        'Saving scheduled send time...'
+                    );
+                });
+
+                document.querySelector('#BtnClearSchedule').addEventListener('click', function () {
+                    callPublish(
+                        { Action: 'schedule', UserIds: getCheckedUserIds(), ScheduledPublishUtc: null },
+                        'Clearing scheduled send time...'
+                    );
                 });
             })();
         </script>

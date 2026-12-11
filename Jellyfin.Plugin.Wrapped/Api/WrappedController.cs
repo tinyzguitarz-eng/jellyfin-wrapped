@@ -1,4 +1,5 @@
 using System.Globalization;
+using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Services;
 using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Library;
@@ -34,6 +35,59 @@ public class WrappedController : ControllerBase
     }
 
     /// <summary>
+    /// Lists all Jellyfin users along with their Wrapped selection, generation, and send/visibility status.
+    /// </summary>
+    [HttpGet("Users")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> GetUsersStatus(CancellationToken cancellationToken)
+    {
+        var config = Plugin.Instance?.Configuration;
+        var year = config?.GetEffectiveYear() ?? DateTime.UtcNow.Year;
+        var selectedSet = (config?.SelectedUserIds ?? [])
+            .Select(PluginConfiguration.NormalizeUserId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var publishedSet = (config?.PublishedUserIds ?? [])
+            .Select(PluginConfiguration.NormalizeUserId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var users = _userManager.GetUsers().OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase).ToList();
+        var items = new List<object>(users.Count);
+
+        foreach (var user in users)
+        {
+            var normId = PluginConfiguration.NormalizeUserId(user.Id);
+            var videoExists = System.IO.File.Exists(WrappedVideoGenerator.GetVideoPath(year, user.Id));
+            var stats = videoExists
+                ? await _videoGenerator.ReadCachedStatsAsync(year, user.Id, cancellationToken).ConfigureAwait(false)
+                : null;
+
+            var explicitlySent = publishedSet.Contains(normId);
+            var canSeeNow = videoExists && (config?.IsUserPublished(user.Id) ?? false);
+
+            items.Add(new
+            {
+                id = normId,
+                username = user.Username,
+                selected = selectedSet.Contains(normId),
+                generated = videoExists,
+                published = explicitlySent,
+                canSeeNow,
+                plays = stats?.TotalPlays ?? 0,
+                hours = stats?.TotalHours ?? 0,
+                generatedAt = stats?.GeneratedAt
+            });
+        }
+
+        return Ok(new
+        {
+            year,
+            scheduledPublishUtc = config?.ScheduledPublishUtc,
+            users = items
+        });
+    }
+
+    /// <summary>
     /// Tests connectivity to the configured (or supplied) Tracearr instance.
     /// </summary>
     [HttpPost("TestConnection")]
@@ -55,12 +109,15 @@ public class WrappedController : ControllerBase
     }
 
     /// <summary>
-    /// Regenerates Wrapped videos for all Jellyfin users immediately.
+    /// Generates Wrapped videos for the specified (or configured selected) Jellyfin users.
+    /// Does not automatically send/publish them to users who haven't been sent yet.
     /// </summary>
     [HttpPost("Regenerate")]
     [Authorize(Policy = Policies.RequiresElevation)]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public async Task<ActionResult> RegenerateAll(CancellationToken cancellationToken)
+    public async Task<ActionResult> RegenerateSelected(
+        [FromBody] UserSelectionRequest? request,
+        CancellationToken cancellationToken)
     {
         var plugin = Plugin.Instance;
         var config = plugin?.Configuration;
@@ -71,8 +128,31 @@ public class WrappedController : ControllerBase
             return BadRequest(new { success = false, message = "Save your Tracearr URL and API key first." });
         }
 
+        // Persist updated user selection if provided by the UI
+        if (request?.UserIds is not null)
+        {
+            config.SelectedUserIds = request.UserIds
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(PluginConfiguration.NormalizeUserId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        var selectedSet = config.SelectedUserIds
+            .Select(PluginConfiguration.NormalizeUserId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (selectedSet.Count == 0)
+        {
+            return BadRequest(new { success = false, message = "Select at least one user before generating." });
+        }
+
         var year = config.GetEffectiveYear();
-        var users = _userManager.GetUsers().ToList();
+        var targetUsers = _userManager.GetUsers()
+            .Where(u => selectedSet.Contains(PluginConfiguration.NormalizeUserId(u.Id)))
+            .OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         var tracearrUsers = await _tracearrClient
             .GetUsersAsync(config.TracearrUrl, config.TracearrApiKey, cancellationToken)
             .ConfigureAwait(false);
@@ -80,7 +160,7 @@ public class WrappedController : ControllerBase
         int generated = 0;
         var results = new List<object>();
 
-        foreach (var user in users)
+        foreach (var user in targetUsers)
         {
             try
             {
@@ -93,7 +173,8 @@ public class WrappedController : ControllerBase
                     username = user.Username,
                     matchedTracearr = stats.TracearrUserId is not null,
                     plays = stats.TotalPlays,
-                    hours = stats.TotalHours
+                    hours = stats.TotalHours,
+                    visibleNow = config.IsUserPublished(user.Id)
                 });
             }
             catch (Exception ex)
@@ -115,9 +196,126 @@ public class WrappedController : ControllerBase
             success = true,
             year,
             generated,
-            totalUsers = users.Count,
+            totalSelected = targetUsers.Count,
+            message = $"Generated {generated}/{targetUsers.Count} Wrapped video(s). Users won't see them until you click Send or your scheduled send time arrives.",
             users = results
         });
+    }
+
+    /// <summary>
+    /// Controls when selected users can see their Wrapped (send now, unsend/hide, or schedule a future UTC date/time).
+    /// </summary>
+    [HttpPost("Publish")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult Publish([FromBody] PublishRequest request)
+    {
+        var plugin = Plugin.Instance;
+        var config = plugin?.Configuration;
+        if (plugin is null || config is null)
+        {
+            return BadRequest(new { success = false, message = "Plugin configuration is unavailable." });
+        }
+
+        var action = (request.Action ?? string.Empty).Trim().ToLowerInvariant();
+        var year = config.GetEffectiveYear();
+
+        if (action == "schedule")
+        {
+            if (request.UserIds is not null)
+            {
+                config.SelectedUserIds = request.UserIds
+                    .Where(id => !string.IsNullOrWhiteSpace(id))
+                    .Select(PluginConfiguration.NormalizeUserId)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+
+            config.ScheduledPublishUtc = request.ScheduledPublishUtc.HasValue
+                ? DateTime.SpecifyKind(request.ScheduledPublishUtc.Value.ToUniversalTime(), DateTimeKind.Utc)
+                : null;
+            config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+            plugin.SaveConfiguration();
+
+            return Ok(new
+            {
+                success = true,
+                scheduledPublishUtc = config.ScheduledPublishUtc,
+                message = config.ScheduledPublishUtc.HasValue
+                    ? $"Scheduled Wrapped to become visible on {config.ScheduledPublishUtc.Value:u}."
+                    : "Cleared scheduled send date/time."
+            });
+        }
+
+        var targetIds = (request.UserIds ?? config.SelectedUserIds)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(PluginConfiguration.NormalizeUserId)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (targetIds.Count == 0)
+        {
+            return BadRequest(new { success = false, message = "Select at least one user first." });
+        }
+
+        var publishedSet = config.PublishedUserIds
+            .Select(PluginConfiguration.NormalizeUserId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (action == "send")
+        {
+            int sentCount = 0;
+            int missingCount = 0;
+            foreach (var normId in targetIds)
+            {
+                if (Guid.TryParse(normId, out var g) && System.IO.File.Exists(WrappedVideoGenerator.GetVideoPath(year, g)))
+                {
+                    publishedSet.Add(normId);
+                    sentCount++;
+                }
+                else
+                {
+                    missingCount++;
+                }
+            }
+
+            config.PublishedUserIds = publishedSet.ToList();
+            config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+            plugin.SaveConfiguration();
+
+            var msg = $"Sent Wrapped to {sentCount} user(s) — it is now visible in Jellyfin & Moonfin.";
+            if (missingCount > 0)
+            {
+                msg += $" ({missingCount} selected user(s) have not been generated yet and were skipped.)";
+            }
+
+            return Ok(new { success = true, sentCount, missingCount, message = msg });
+        }
+
+        if (action == "unsend")
+        {
+            int hiddenCount = 0;
+            foreach (var normId in targetIds)
+            {
+                if (publishedSet.Remove(normId))
+                {
+                    hiddenCount++;
+                }
+            }
+
+            config.PublishedUserIds = publishedSet.ToList();
+            config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+            plugin.SaveConfiguration();
+
+            return Ok(new
+            {
+                success = true,
+                hiddenCount,
+                message = $"Hidden Wrapped for {hiddenCount} user(s)."
+            });
+        }
+
+        return BadRequest(new { success = false, message = "Unknown action. Expected 'send', 'unsend', or 'schedule'." });
     }
 
     /// <summary>
@@ -143,5 +341,19 @@ public class WrappedController : ControllerBase
         public string? TracearrUrl { get; set; }
 
         public string? TracearrApiKey { get; set; }
+    }
+
+    public class UserSelectionRequest
+    {
+        public List<string>? UserIds { get; set; }
+    }
+
+    public class PublishRequest
+    {
+        public string? Action { get; set; }
+
+        public List<string>? UserIds { get; set; }
+
+        public DateTime? ScheduledPublishUtc { get; set; }
     }
 }
