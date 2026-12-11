@@ -17,9 +17,16 @@ public class TracearrClient
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<TracearrClient> _logger;
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    public static readonly JsonSerializerOptions JsonOptions = new()
     {
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString,
+        Converters =
+        {
+            new FlexibleNullableInt64Converter(),
+            new FlexibleInt64Converter(),
+            new FlexibleNullableInt32Converter()
+        }
     };
 
     public TracearrClient(IHttpClientFactory httpClientFactory, ILogger<TracearrClient> logger)

@@ -119,4 +119,39 @@ public class WrappedStatsServiceTests
         Assert.True(config.IsUserPublished(selectedUser, scheduled));
         Assert.False(config.IsUserPublished(unselectedUser, scheduled));
     }
+
+    [Fact]
+    public void TracearrHistoryJson_DeserializesStringAndFloatDurations()
+    {
+        const string json = """
+        {
+          "data": [
+            {
+              "id": "chain-1",
+              "media_type": "episode",
+              "media_title": "Pilot",
+              "show_title": "Severance",
+              "duration_ms": 2715432.5,
+              "total_duration_ms": "3600000",
+              "season_number": "1",
+              "episode_number": 1,
+              "year": "",
+              "watched": true
+            }
+          ],
+          "meta": { "nextCursor": null, "pageSize": 100 }
+        }
+        """;
+
+        var page = System.Text.Json.JsonSerializer.Deserialize<TracearrCursorPage<TracearrHistoryItem>>(
+            json,
+            TracearrClient.JsonOptions);
+
+        Assert.NotNull(page);
+        Assert.Single(page!.Data);
+        Assert.Equal(2715433L, page.Data[0].DurationMs);
+        Assert.Equal(3600000L, page.Data[0].TotalDurationMs);
+        Assert.Equal(1, page.Data[0].SeasonNumber);
+        Assert.Null(page.Data[0].Year);
+    }
 }
