@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Jellyfin.Plugin.Wrapped.Services;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Library;
@@ -198,18 +200,52 @@ public class WrappedChannel : IChannel, IHasCacheKey, IRequiresMediaInfoCallback
 
     private static MediaSourceInfo BuildMediaSource(string id, string videoPath, long? runTimeTicks)
     {
+        var mediaSourceGuid = new Guid(MD5.HashData(Encoding.UTF8.GetBytes($"jellyfin-wrapped:{id}")));
+        long? fileSize = File.Exists(videoPath) ? new FileInfo(videoPath).Length : null;
+
         return new MediaSourceInfo
         {
-            Id = id,
+            Id = mediaSourceGuid.ToString("N"),
+            Name = Path.GetFileNameWithoutExtension(videoPath),
             Path = videoPath,
             Protocol = MediaProtocol.File,
             Container = "mp4",
+            Size = fileSize,
+            Bitrate = 2_128_000,
             IsRemote = false,
             SupportsDirectPlay = true,
             SupportsDirectStream = true,
             SupportsTranscoding = true,
             RunTimeTicks = runTimeTicks,
-            VideoType = VideoType.VideoFile
+            VideoType = VideoType.VideoFile,
+            DefaultAudioStreamIndex = 1,
+            MediaStreams =
+            [
+                new MediaStream
+                {
+                    Type = MediaStreamType.Video,
+                    Index = 0,
+                    Codec = "h264",
+                    Profile = "High",
+                    PixelFormat = "yuv420p",
+                    Width = 1920,
+                    Height = 1080,
+                    AverageFrameRate = 30f,
+                    RealFrameRate = 30f,
+                    BitRate = 2_000_000,
+                    IsDefault = true
+                },
+                new MediaStream
+                {
+                    Type = MediaStreamType.Audio,
+                    Index = 1,
+                    Codec = "aac",
+                    Channels = 2,
+                    SampleRate = 48000,
+                    BitRate = 128_000,
+                    IsDefault = true
+                }
+            ]
         };
     }
 
