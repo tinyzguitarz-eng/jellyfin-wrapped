@@ -18,7 +18,7 @@ namespace Jellyfin.Plugin.Wrapped.Channels;
 /// Native Jellyfin Channel (IChannel) that surfaces each user's personalized Wrapped video
 /// once the admin has sent/published it (immediately or via a scheduled send time).
 /// </summary>
-public class WrappedChannel : IChannel, IHasCacheKey, IRequiresMediaInfoCallback, ISupportsLatestMedia
+public class WrappedChannel : IChannel, IHasCacheKey, ISupportsLatestMedia
 {
     private readonly IUserManager _userManager;
     private readonly WrappedVideoGenerator _videoGenerator;
@@ -160,23 +160,6 @@ public class WrappedChannel : IChannel, IHasCacheKey, IRequiresMediaInfoCallback
 
         var result = await GetChannelItems(new InternalChannelItemQuery { UserId = userGuid }, cancellationToken).ConfigureAwait(false);
         return result.Items;
-    }
-
-    /// <inheritdoc />
-    public Task<IEnumerable<MediaSourceInfo>> GetChannelItemMediaInfo(string id, CancellationToken cancellationToken)
-    {
-        if (!TryParseItemId(id, out var year, out var userId))
-        {
-            return Task.FromResult<IEnumerable<MediaSourceInfo>>([]);
-        }
-
-        var videoPath = WrappedVideoGenerator.GetVideoPath(year, userId);
-        if (!File.Exists(videoPath))
-        {
-            return Task.FromResult<IEnumerable<MediaSourceInfo>>([]);
-        }
-
-        return Task.FromResult<IEnumerable<MediaSourceInfo>>([BuildMediaSource(id, videoPath, null)]);
     }
 
     /// <inheritdoc />

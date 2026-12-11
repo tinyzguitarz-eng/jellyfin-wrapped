@@ -8,12 +8,20 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.2.5.0",
+        "changelog": "v0.2.5-beta.1: Remove IRequiresMediaInfoCallback so Jellyfin 12 uses static MediaSources directly, fixing ArgumentOutOfRangeException in MediaSourceManager.GetPlaybackMediaSources.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.5-beta.1/jellyfin-wrapped_0.2.5.0-beta.1.zip",
+        "checksum": "fa2f3e85abe8fdc0f2c4914862f236b5",
+        "timestamp": "2026-12-11T21:22:13Z"
+      },
+      {
         "version": "0.2.4.0",
         "changelog": "v0.2.4-beta.1: Fix playback error in Jellyfin 12 by using a valid GUID for MediaSourceInfo.Id and populating H.264/AAC MediaStreams for direct play.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.4-beta.1/jellyfin-wrapped_0.2.4.0-beta.1.zip",
-        "checksum": "8cbfd35871344ac28b5a2994b9d10a5c",
-        "timestamp": "2026-12-11T21:11:44Z"
+        "checksum": "cf99f738a7c739e2531be4225488707e",
+        "timestamp": "2026-12-11T21:11:41Z"
       },
       {
         "version": "0.2.3.0",
