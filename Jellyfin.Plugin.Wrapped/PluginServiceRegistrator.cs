@@ -1,5 +1,7 @@
+using Jellyfin.Plugin.Wrapped.Channels;
 using Jellyfin.Plugin.Wrapped.Services;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,5 +18,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<TracearrClient>();
         serviceCollection.AddSingleton<WrappedStatsService>();
         serviceCollection.AddSingleton<WrappedVideoGenerator>();
+        serviceCollection.AddSingleton<IChannel, WrappedChannel>();
     }
 }
