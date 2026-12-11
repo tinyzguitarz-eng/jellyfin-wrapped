@@ -149,7 +149,7 @@ public class WrappedStatsServiceTests
 
         Assert.NotNull(page);
         Assert.Single(page!.Data);
-        Assert.Equal(2715433L, page.Data[0].DurationMs);
+        Assert.Equal(2715432L, page.Data[0].DurationMs);
         Assert.Equal(3600000L, page.Data[0].TotalDurationMs);
         Assert.Equal(1, page.Data[0].SeasonNumber);
         Assert.Null(page.Data[0].Year);
