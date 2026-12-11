@@ -15,17 +15,20 @@ public class WrappedGenerationTask : IScheduledTask
     private readonly IUserManager _userManager;
     private readonly TracearrClient _tracearrClient;
     private readonly WrappedVideoGenerator _videoGenerator;
+    private readonly WrappedAccessService _accessService;
     private readonly ILogger<WrappedGenerationTask> _logger;
 
     public WrappedGenerationTask(
         IUserManager userManager,
         TracearrClient tracearrClient,
         WrappedVideoGenerator videoGenerator,
+        WrappedAccessService accessService,
         ILogger<WrappedGenerationTask> logger)
     {
         _userManager = userManager;
         _tracearrClient = tracearrClient;
         _videoGenerator = videoGenerator;
+        _accessService = accessService;
         _logger = logger;
     }
 
@@ -90,12 +93,16 @@ public class WrappedGenerationTask : IScheduledTask
                 _logger.LogError(ex, "Failed to generate Wrapped for user {Username}", user.Username);
             }
 
-            progress.Report(((i + 1) / (double)targetUsers.Count) * 100.0);
+            progress.Report(((i + 1) / (double)targetUsers.Count) * 95.0);
         }
 
-        // Bump DataVersion so Jellyfin invalidates channel item cache
         config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
         plugin.SaveConfiguration();
+
+        await _accessService
+            .SyncUserAccessAndPrivacyAsync(null, config.ChannelName, refreshChannel: true, cancellationToken)
+            .ConfigureAwait(false);
+
         progress.Report(100);
     }
 

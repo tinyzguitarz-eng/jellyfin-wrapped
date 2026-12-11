@@ -1,12 +1,8 @@
 using System.Globalization;
-using Jellyfin.Data;
-using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Services;
 using MediaBrowser.Common.Api;
-using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Library;
-using MediaBrowser.Model.Channels;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -24,20 +20,20 @@ public class WrappedController : ControllerBase
     private readonly TracearrClient _tracearrClient;
     private readonly WrappedVideoGenerator _videoGenerator;
     private readonly IUserManager _userManager;
-    private readonly IChannelManager _channelManager;
+    private readonly WrappedAccessService _accessService;
     private readonly ILogger<WrappedController> _logger;
 
     public WrappedController(
         TracearrClient tracearrClient,
         WrappedVideoGenerator videoGenerator,
         IUserManager userManager,
-        IChannelManager channelManager,
+        WrappedAccessService accessService,
         ILogger<WrappedController> logger)
     {
         _tracearrClient = tracearrClient;
         _videoGenerator = videoGenerator;
         _userManager = userManager;
-        _channelManager = channelManager;
+        _accessService = accessService;
         _logger = logger;
     }
 
@@ -135,7 +131,6 @@ public class WrappedController : ControllerBase
             return BadRequest(new { success = false, message = "Save your Tracearr URL and API key first." });
         }
 
-        // Persist updated user selection if provided by the UI
         if (request?.UserIds is not null)
         {
             config.SelectedUserIds = request.UserIds
@@ -198,6 +193,10 @@ public class WrappedController : ControllerBase
         config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
         plugin.SaveConfiguration();
 
+        await _accessService
+            .SyncUserAccessAndPrivacyAsync(null, config.ChannelName, refreshChannel: true, cancellationToken)
+            .ConfigureAwait(false);
+
         return Ok(new
         {
             success = true,
@@ -244,10 +243,13 @@ public class WrappedController : ControllerBase
             config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
             plugin.SaveConfiguration();
 
-            if (config.ScheduledPublishUtc.HasValue && config.SelectedUserIds.Count > 0)
-            {
-                await EnsureChannelAccessForUsersAsync(config.SelectedUserIds, config.ChannelName).ConfigureAwait(false);
-            }
+            await _accessService
+                .SyncUserAccessAndPrivacyAsync(
+                    config.ScheduledPublishUtc.HasValue ? config.SelectedUserIds : null,
+                    config.ChannelName,
+                    refreshChannel: true,
+                    cancellationToken)
+                .ConfigureAwait(false);
 
             return Ok(new
             {
@@ -297,12 +299,11 @@ public class WrappedController : ControllerBase
             config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
             plugin.SaveConfiguration();
 
-            if (sentIds.Count > 0)
-            {
-                await EnsureChannelAccessForUsersAsync(sentIds, config.ChannelName).ConfigureAwait(false);
-            }
+            await _accessService
+                .SyncUserAccessAndPrivacyAsync(sentIds, config.ChannelName, refreshChannel: true, cancellationToken)
+                .ConfigureAwait(false);
 
-            var msg = $"Sent Wrapped to {sentCount} user(s) — channel access enabled and now visible in Jellyfin & Moonfin.";
+            var msg = $"Sent Wrapped to {sentCount} user(s) — channel refreshed and ready to play in Jellyfin & Moonfin.";
             if (missingCount > 0)
             {
                 msg += $" ({missingCount} selected user(s) have not been generated yet and were skipped.)";
@@ -326,6 +327,10 @@ public class WrappedController : ControllerBase
             config.DataVersion = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
             plugin.SaveConfiguration();
 
+            await _accessService
+                .SyncUserAccessAndPrivacyAsync(null, config.ChannelName, refreshChannel: true, cancellationToken)
+                .ConfigureAwait(false);
+
             return Ok(new
             {
                 success = true,
@@ -335,54 +340,6 @@ public class WrappedController : ControllerBase
         }
 
         return BadRequest(new { success = false, message = "Unknown action. Expected 'send', 'unsend', or 'schedule'." });
-    }
-
-    /// <summary>
-    /// Ensures each target user has permission to see the Jellyfin Wrapped channel in Jellyfin 12
-    /// (since Jellyfin 12 hides the Channel Access checkboxes in the Web UI when EnableAllChannels is false).
-    /// </summary>
-    private async Task EnsureChannelAccessForUsersAsync(IEnumerable<string> userIds, string channelName)
-    {
-        try
-        {
-            var channels = await _channelManager.GetChannelsAsync(new ChannelQuery()).ConfigureAwait(false);
-            var wrappedChannel = channels.Items.FirstOrDefault(c =>
-                string.Equals(c.Name, channelName, StringComparison.OrdinalIgnoreCase));
-
-            if (wrappedChannel is null)
-            {
-                _logger.LogWarning("Could not find channel '{ChannelName}' to grant user access.", channelName);
-                return;
-            }
-
-            var channelId = wrappedChannel.Id;
-            foreach (var rawId in userIds)
-            {
-                if (!Guid.TryParse(rawId, out var userGuid))
-                {
-                    continue;
-                }
-
-                var user = _userManager.GetUserById(userGuid);
-                if (user is null || user.HasPermission(PermissionKind.EnableAllChannels))
-                {
-                    continue;
-                }
-
-                var enabled = user.GetPreferenceValues<Guid>(PreferenceKind.EnabledChannels).ToList();
-                if (!enabled.Contains(channelId))
-                {
-                    enabled.Add(channelId);
-                    user.SetPreference(PreferenceKind.EnabledChannels, enabled.ToArray());
-                    await _userManager.UpdateUserAsync(user).ConfigureAwait(false);
-                    _logger.LogInformation("Granted '{ChannelName}' channel access to user {Username}", channelName, user.Username);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to auto-grant channel access for Wrapped channel");
-        }
     }
 
     /// <summary>

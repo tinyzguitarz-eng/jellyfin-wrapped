@@ -18,6 +18,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<TracearrClient>();
         serviceCollection.AddSingleton<WrappedStatsService>();
         serviceCollection.AddSingleton<WrappedVideoGenerator>();
+        serviceCollection.AddSingleton<WrappedAccessService>();
         serviceCollection.AddSingleton<IChannel, WrappedChannel>();
     }
 }

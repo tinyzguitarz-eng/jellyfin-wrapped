@@ -1,6 +1,5 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
+using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Services;
 using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Library;
@@ -17,6 +16,13 @@ namespace Jellyfin.Plugin.Wrapped.Channels;
 /// <summary>
 /// Native Jellyfin Channel (IChannel) that surfaces each user's personalized Wrapped video
 /// once the admin has sent/published it (immediately or via a scheduled send time).
+///
+/// Multi-user isolation:
+/// Jellyfin's ChannelManager shares one database parent folder for a Channel and removes any
+/// existing items missing from GetChannelItems (deadIds). To prevent users from deleting each
+/// other's items, GetChannelItems returns all currently published users' Wrapped items, each
+/// tagged with a unique per-user tag ("jfwrapped{userId:N}") while WrappedAccessService blocks
+/// other users' tags via PreferenceKind.BlockedTags.
 /// </summary>
 public class WrappedChannel : IChannel, IHasCacheKey, ISupportsLatestMedia
 {
@@ -87,78 +93,72 @@ public class WrappedChannel : IChannel, IHasCacheKey, ISupportsLatestMedia
     {
         var config = Plugin.Instance?.Configuration;
         var year = config?.GetEffectiveYear() ?? DateTime.UtcNow.Year;
-        var visible = !string.IsNullOrWhiteSpace(userId) && (config?.IsUserPublished(userId) ?? false);
-        return $"{userId ?? "anon"}_{year}_{DataVersion}_{(visible ? "pub" : "hidden")}";
+        var schedulePassed = config?.ScheduledPublishUtc.HasValue == true && DateTime.UtcNow >= config.ScheduledPublishUtc.Value;
+        return $"v2_{year}_{DataVersion}_{(schedulePassed ? "sched" : "manual")}";
     }
 
     /// <inheritdoc />
     public async Task<ChannelItemResult> GetChannelItems(InternalChannelItemQuery query, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration;
-        var year = config?.GetEffectiveYear() ?? DateTime.UtcNow.Year;
-
-        if (config is null || query.UserId == Guid.Empty || !config.IsUserPublished(query.UserId))
+        if (config is null)
         {
             return new ChannelItemResult { Items = [], TotalRecordCount = 0 };
         }
 
-        var user = _userManager.GetUserById(query.UserId);
-        if (user is null)
-        {
-            return new ChannelItemResult { Items = [], TotalRecordCount = 0 };
-        }
+        var year = config.GetEffectiveYear();
+        var dataVersionUtc = ParseDataVersionTimestamp(config.DataVersion);
+        var items = new List<ChannelItemInfo>();
 
-        var videoPath = WrappedVideoGenerator.GetVideoPath(year, user.Id);
-        var stats = await _videoGenerator.ReadCachedStatsAsync(year, user.Id, cancellationToken).ConfigureAwait(false);
-
-        if (!File.Exists(videoPath) || stats is null)
+        foreach (var user in _userManager.GetUsers())
         {
-            _logger.LogDebug(
-                "Wrapped video not yet generated for published user {Username} ({Year})",
+            if (!config.IsUserPublished(user.Id))
+            {
+                continue;
+            }
+
+            var videoPath = WrappedVideoGenerator.GetVideoPath(year, user.Id);
+            if (!File.Exists(videoPath))
+            {
+                continue;
+            }
+
+            var stats = await _videoGenerator.ReadCachedStatsAsync(year, user.Id, cancellationToken).ConfigureAwait(false);
+            if (stats is null)
+            {
+                continue;
+            }
+
+            var runTimeTicks = _videoGenerator.EstimateVideoDurationTicks(stats);
+            var modifiedUtc = stats.GeneratedAt.UtcDateTime > dataVersionUtc
+                ? stats.GeneratedAt.UtcDateTime
+                : dataVersionUtc;
+
+            items.Add(BuildChannelItem(
+                user.Id,
                 user.Username,
-                year);
-            return new ChannelItemResult { Items = [], TotalRecordCount = 0 };
+                year,
+                stats.FormatOverview(),
+                stats.TopGenres.Select(g => g.Name).ToList(),
+                stats.GeneratedAt.UtcDateTime,
+                modifiedUtc,
+                videoPath,
+                runTimeTicks));
         }
 
-        var itemId = $"{year}_{user.Id:N}";
-        var runTimeTicks = _videoGenerator.EstimateVideoDurationTicks(stats);
-
-        var item = new ChannelItemInfo
-        {
-            Id = itemId,
-            Name = $"{year} Jellyfin Wrapped — {user.Username}",
-            Overview = stats.FormatOverview(),
-            Type = ChannelItemType.Media,
-            ContentType = ChannelMediaContentType.Movie,
-            MediaType = ChannelMediaType.Video,
-            ProductionYear = year,
-            PremiereDate = new DateTime(year, 12, 1, 0, 0, 0, DateTimeKind.Utc),
-            DateCreated = stats.GeneratedAt.UtcDateTime,
-            DateModified = stats.GeneratedAt.UtcDateTime,
-            RunTimeTicks = runTimeTicks,
-            Genres = stats.TopGenres.Select(g => g.Name).ToList(),
-            MediaSources =
-            [
-                BuildMediaSource(itemId, videoPath, runTimeTicks)
-            ]
-        };
+        _logger.LogDebug("WrappedChannel.GetChannelItems returning {Count} published item(s) for year {Year}", items.Count, year);
 
         return new ChannelItemResult
         {
-            Items = [item],
-            TotalRecordCount = 1
+            Items = items,
+            TotalRecordCount = items.Count
         };
     }
 
     /// <inheritdoc />
     public async Task<IEnumerable<ChannelItemInfo>> GetLatestMedia(ChannelLatestMediaSearch request, CancellationToken cancellationToken)
     {
-        if (!Guid.TryParse(request.UserId, out var userGuid))
-        {
-            return [];
-        }
-
-        var result = await GetChannelItems(new InternalChannelItemQuery { UserId = userGuid }, cancellationToken).ConfigureAwait(false);
+        var result = await GetChannelItems(new InternalChannelItemQuery(), cancellationToken).ConfigureAwait(false);
         return result.Items;
     }
 
@@ -181,14 +181,57 @@ public class WrappedChannel : IChannel, IHasCacheKey, ISupportsLatestMedia
         return [ImageType.Primary, ImageType.Thumb];
     }
 
-    private static MediaSourceInfo BuildMediaSource(string id, string videoPath, long? runTimeTicks)
+    /// <summary>
+    /// Builds a ChannelItemInfo with a valid static MediaSourceInfo whose Id is intentionally null
+    /// so Jellyfin's ChannelManager.NormalizeMediaSources assigns item.Id.ToString("N").
+    /// That guarantees MediaSourceManager.GetStaticMediaSources keeps the source AND
+    /// DynamicHlsHelper.GetMasterPlaylistInternal parses the GUID cleanly.
+    /// </summary>
+    public static ChannelItemInfo BuildChannelItem(
+        Guid userId,
+        string username,
+        int year,
+        string overview,
+        List<string> genres,
+        DateTime dateCreatedUtc,
+        DateTime dateModifiedUtc,
+        string videoPath,
+        long runTimeTicks)
     {
-        var mediaSourceGuid = new Guid(MD5.HashData(Encoding.UTF8.GetBytes($"jellyfin-wrapped:{id}")));
+        // "v2_" prefix ensures a clean entity creation when upgrading from v0.2.4/v0.2.5 so Tags and
+        // channelmediasourceinfos.json are written fresh.
+        var externalId = $"v2_{year}_{userId:N}";
+
+        return new ChannelItemInfo
+        {
+            Id = externalId,
+            Name = $"{year} Jellyfin Wrapped — {username}",
+            Overview = overview,
+            Type = ChannelItemType.Media,
+            ContentType = ChannelMediaContentType.Movie,
+            MediaType = ChannelMediaType.Video,
+            OfficialRating = "G",
+            ProductionYear = year,
+            PremiereDate = new DateTime(year, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+            DateCreated = dateCreatedUtc,
+            DateModified = dateModifiedUtc,
+            RunTimeTicks = runTimeTicks,
+            Genres = genres,
+            Tags = [WrappedAccessService.GetUserTag(userId)],
+            MediaSources = [BuildMediaSource(videoPath, runTimeTicks)]
+        };
+    }
+
+    public static MediaSourceInfo BuildMediaSource(string videoPath, long? runTimeTicks)
+    {
         long? fileSize = File.Exists(videoPath) ? new FileInfo(videoPath).Length : null;
 
         return new MediaSourceInfo
         {
-            Id = mediaSourceGuid.ToString("N"),
+            // IMPORTANT: Leave Id null so ChannelManager.NormalizeMediaSources assigns item.Id.ToString("N").
+            // Setting a custom GUID here causes Jellyfin 12's MediaSourceManager.GetStaticMediaSources to
+            // filter the source out (because sourceId != item.Id), resulting in IndexOutOfRangeException!
+            Id = null,
             Name = Path.GetFileNameWithoutExtension(videoPath),
             Path = videoPath,
             Protocol = MediaProtocol.File,
@@ -232,17 +275,13 @@ public class WrappedChannel : IChannel, IHasCacheKey, ISupportsLatestMedia
         };
     }
 
-    private static bool TryParseItemId(string id, out int year, out Guid userId)
+    private static DateTime ParseDataVersionTimestamp(string? dataVersion)
     {
-        year = 0;
-        userId = Guid.Empty;
-        var parts = id.Split('_');
-        if (parts.Length != 2)
+        if (long.TryParse(dataVersion, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSec) && unixSec > 1_700_000_000)
         {
-            return false;
+            return DateTimeOffset.FromUnixTimeSeconds(unixSec).UtcDateTime;
         }
 
-        return int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out year)
-            && Guid.TryParse(parts[1], out userId);
+        return DateTime.UtcNow;
     }
 }

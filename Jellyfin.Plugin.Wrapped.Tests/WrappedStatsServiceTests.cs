@@ -1,6 +1,10 @@
+using System.Globalization;
+using Jellyfin.Plugin.Wrapped.Channels;
 using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Models;
 using Jellyfin.Plugin.Wrapped.Services;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using Xunit;
 
 namespace Jellyfin.Plugin.Wrapped.Tests;
@@ -111,11 +115,9 @@ public class WrappedStatsServiceTests
             ScheduledPublishUtc = scheduled
         };
 
-        // Before scheduled time -> hidden
         Assert.False(config.IsUserPublished(selectedUser, scheduled.AddMinutes(-1)));
         Assert.False(config.IsUserPublished(unselectedUser, scheduled.AddMinutes(-1)));
 
-        // At/after scheduled time -> visible only for selected users
         Assert.True(config.IsUserPublished(selectedUser, scheduled));
         Assert.False(config.IsUserPublished(unselectedUser, scheduled));
     }
@@ -153,5 +155,98 @@ public class WrappedStatsServiceTests
         Assert.Equal(3600000L, page.Data[0].TotalDurationMs);
         Assert.Equal(1, page.Data[0].SeasonNumber);
         Assert.Null(page.Data[0].Year);
+    }
+
+    [Fact]
+    public void BuildChannelItem_SurvivesJellyfin12PlaybackPipeline_DirectPlayAndHls()
+    {
+        var userId = Guid.Parse("a39c1180-73dc-47fb-8d61-b36684bc7818");
+        var item = WrappedChannel.BuildChannelItem(
+            userId,
+            "Skylor",
+            2026,
+            "Overview",
+            ["Sci-Fi"],
+            DateTime.UtcNow,
+            DateTime.UtcNow,
+            "/config/plugins/Jellyfin.Plugin.Wrapped/wrapped/2026/a39c118073dc47fb8d61b36684bc7818/wrapped.mp4",
+            350_000_000);
+
+        // 1. MediaSourceInfo.Id MUST be null/empty before Jellyfin's NormalizeMediaSources runs
+        Assert.Single(item.MediaSources);
+        Assert.Null(item.MediaSources[0].Id);
+        Assert.Equal("G", item.OfficialRating);
+        Assert.StartsWith("v2_", item.Id);
+
+        // 2. Simulate Jellyfin 12 ChannelManager.NormalizeMediaSources(dbItem, sources)
+        var simulatedDbItemId = Guid.NewGuid();
+        var simulatedDbItemIdStr = simulatedDbItemId.ToString("N", CultureInfo.InvariantCulture);
+        var normalized = new List<MediaSourceInfo>(item.MediaSources);
+        var hasDefault = normalized.Any(i => string.Equals(i.Id, simulatedDbItemIdStr, StringComparison.OrdinalIgnoreCase));
+        foreach (var src in normalized)
+        {
+            if (string.IsNullOrEmpty(src.Id) && !hasDefault)
+            {
+                src.Id = simulatedDbItemIdStr;
+                hasDefault = true;
+            }
+        }
+
+        // 3. Simulate Jellyfin 12 MediaSourceManager.GetStaticMediaSources user filter:
+        //    sources.Where(s => !Guid.TryParse(s.Id, out var sid) || sid.Equals(item.Id))
+        var filtered = normalized
+            .Where(s => !Guid.TryParse(s.Id, out var sid) || sid.Equals(simulatedDbItemId))
+            .ToArray();
+
+        // MUST NOT be empty (otherwise MediaSourceManager.GetPlaybackMediaSources throws IndexOutOfRangeException on mediaSources[0])
+        Assert.Single(filtered);
+
+        // 4. Simulate MediaSourceManager.GetPlaybackMediaSources video stream check (avoids remote probe)
+        Assert.Contains(filtered[0].MediaStreams, ms => ms.Type == MediaStreamType.Video && ms.Codec == "h264");
+        Assert.Contains(filtered[0].MediaStreams, ms => ms.Type == MediaStreamType.Audio && ms.Codec == "aac");
+
+        // 5. Simulate DynamicHlsHelper.GetMasterPlaylistInternal Guid.Parse(mediaSourceId)
+        var parsedHlsGuid = Guid.Parse(filtered[0].Id!);
+        Assert.Equal(simulatedDbItemId, parsedHlsGuid);
+    }
+
+    [Fact]
+    public void MultiUserTagIsolation_ShowsOnlyOwnWrappedAndPreservesExistingBlockedTags()
+    {
+        var adminId = Guid.Parse("416d1a8c-f291-479b-b592-13028fbbf09d");
+        var skylorId = Guid.Parse("a39c1180-73dc-47fb-8d61-b36684bc7818");
+        var kidsId = Guid.Parse("16d2e7a7-d59c-44a0-ae2a-6addaa56a041");
+        var allUsers = new[] { adminId, skylorId, kidsId };
+
+        var adminItem = WrappedChannel.BuildChannelItem(adminId, "admin", 2026, "", [], DateTime.UtcNow, DateTime.UtcNow, "/a.mp4", 100);
+        var skylorItem = WrappedChannel.BuildChannelItem(skylorId, "Skylor", 2026, "", [], DateTime.UtcNow, DateTime.UtcNow, "/s.mp4", 100);
+
+        var adminBlocked = WrappedAccessService.ComputeUpdatedBlockedTags(adminId, allUsers, ["nsfw"]);
+        var skylorBlocked = WrappedAccessService.ComputeUpdatedBlockedTags(skylorId, allUsers, []);
+        var kidsBlocked = WrappedAccessService.ComputeUpdatedBlockedTags(kidsId, allUsers, ["horror"]);
+
+        // Preserves existing non-wrapped tags
+        Assert.Contains("nsfw", adminBlocked);
+        Assert.Contains("horror", kidsBlocked);
+
+        // Pure alphanumeric tags (never mangled by Jellyfin GetCleanValue)
+        Assert.All(adminItem.Tags, t => Assert.Matches("^[a-z0-9]+$", t));
+        Assert.All(skylorItem.Tags, t => Assert.Matches("^[a-z0-9]+$", t));
+
+        // Simulate BaseItem.IsVisibleViaTags: item is visible iff none of its tags are in user's BlockedTags
+        static bool IsVisible(List<string> itemTags, string[] blockedTags) =>
+            !itemTags.Any(t => blockedTags.Contains(t, StringComparer.OrdinalIgnoreCase));
+
+        // admin sees ONLY admin
+        Assert.True(IsVisible(adminItem.Tags, adminBlocked));
+        Assert.False(IsVisible(skylorItem.Tags, adminBlocked));
+
+        // Skylor sees ONLY Skylor
+        Assert.False(IsVisible(adminItem.Tags, skylorBlocked));
+        Assert.True(IsVisible(skylorItem.Tags, skylorBlocked));
+
+        // Kids sees NEITHER admin nor Skylor
+        Assert.False(IsVisible(adminItem.Tags, kidsBlocked));
+        Assert.False(IsVisible(skylorItem.Tags, kidsBlocked));
     }
 }
