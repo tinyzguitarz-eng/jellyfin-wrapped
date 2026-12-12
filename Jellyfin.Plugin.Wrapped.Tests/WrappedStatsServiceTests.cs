@@ -271,6 +271,13 @@ public class WrappedStatsServiceTests
         };
 
         config.SetEnabledCardsForUser(userA.ToString("N"), [WrappedCardKeys.Intro, WrappedCardKeys.TopMovies, WrappedCardKeys.Outro]);
+        config.ActiveThemeId = "custom123";
+        config.CustomThemes.Add(new SavedThemePreset
+        {
+            Id = "custom123",
+            Name = "My Neon Theme",
+            Theme = config.Theme
+        });
 
         // Round-trip via System.Xml.Serialization.XmlSerializer (same serializer Jellyfin uses)
         var serializer = new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration));
@@ -282,6 +289,9 @@ public class WrappedStatsServiceTests
         Assert.Equal("Poppins", roundTripped.Theme.FontFamily);
         Assert.Equal("gradient", roundTripped.Theme.BackgroundStyle);
         Assert.False(roundTripped.Theme.ShowAccentGlow);
+        Assert.Equal("custom123", roundTripped.ActiveThemeId);
+        Assert.Single(roundTripped.CustomThemes);
+        Assert.Equal("My Neon Theme", roundTripped.CustomThemes[0].Name);
 
         var cardsA = roundTripped.GetEnabledCardsForUser(userA);
         Assert.Equal([WrappedCardKeys.Intro, WrappedCardKeys.TopMovies, WrappedCardKeys.Outro], cardsA);

@@ -89,6 +89,8 @@ public class WrappedController : ControllerBase
             year,
             scheduledPublishUtc = config?.ScheduledPublishUtc,
             theme = config?.Theme ?? new WrappedThemeSettings(),
+            activeThemeId = config?.ActiveThemeId,
+            customThemes = config?.CustomThemes ?? [],
             availableFonts = WrappedVideoGenerator.AvailableFonts,
             cardCatalog = WrappedCardKeys.Catalog.Select(c => new
             {
@@ -141,12 +143,12 @@ public class WrappedController : ControllerBase
     }
 
     /// <summary>
-    /// Saves global slide theme customization settings.
+    /// Saves global slide theme customization settings (and updates the active custom theme if one is selected).
     /// </summary>
     [HttpPost("SaveTheme")]
     [Authorize(Policy = Policies.RequiresElevation)]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult SaveTheme([FromBody] WrappedThemeSettings theme)
+    public ActionResult SaveTheme([FromBody] SaveThemeRequest request)
     {
         var plugin = Plugin.Instance;
         var config = plugin?.Configuration;
@@ -155,16 +157,138 @@ public class WrappedController : ControllerBase
             return BadRequest(new { success = false, message = "Plugin configuration is unavailable." });
         }
 
-        config.Theme = theme ?? new WrappedThemeSettings();
+        var theme = request.Theme ?? new WrappedThemeSettings();
+        config.Theme = theme;
+        config.ActiveThemeId = string.IsNullOrWhiteSpace(request.ActiveThemeId) ? null : request.ActiveThemeId.Trim();
+
+        string? updatedName = null;
+        if (!string.IsNullOrWhiteSpace(config.ActiveThemeId))
+        {
+            var existing = config.CustomThemes.FirstOrDefault(t =>
+                string.Equals(t.Id, config.ActiveThemeId, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                existing.Theme = CloneTheme(theme);
+                updatedName = existing.Name;
+            }
+        }
+
         plugin.SaveConfiguration();
 
         return Ok(new
         {
             success = true,
             theme = config.Theme,
-            message = "Saved slide theme settings. Regenerate user videos to apply the new style to their MP4s."
+            activeThemeId = config.ActiveThemeId,
+            customThemes = config.CustomThemes,
+            message = updatedName is not null
+                ? $"Saved changes to custom theme \"{updatedName}\" and set it as active."
+                : "Saved active theme settings. Regenerate user videos to apply the new style."
         });
     }
+
+    /// <summary>
+    /// Saves the current theme settings as a new named custom theme preset and sets it active.
+    /// </summary>
+    [HttpPost("SaveThemeAs")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult SaveThemeAs([FromBody] SaveThemeAsRequest request)
+    {
+        var plugin = Plugin.Instance;
+        var config = plugin?.Configuration;
+        if (plugin is null || config is null)
+        {
+            return BadRequest(new { success = false, message = "Plugin configuration is unavailable." });
+        }
+
+        var name = (request.Name ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return BadRequest(new { success = false, message = "Enter a name for the custom theme." });
+        }
+
+        var theme = CloneTheme(request.Theme ?? new WrappedThemeSettings());
+        var existing = config.CustomThemes.FirstOrDefault(t =>
+            string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+
+        SavedThemePreset saved;
+        if (existing is not null)
+        {
+            existing.Name = name;
+            existing.Theme = CloneTheme(theme);
+            saved = existing;
+        }
+        else
+        {
+            saved = new SavedThemePreset
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                Name = name,
+                Theme = CloneTheme(theme)
+            };
+            config.CustomThemes.Add(saved);
+        }
+
+        config.Theme = CloneTheme(theme);
+        config.ActiveThemeId = saved.Id;
+        plugin.SaveConfiguration();
+
+        return Ok(new
+        {
+            success = true,
+            theme = config.Theme,
+            activeThemeId = config.ActiveThemeId,
+            customThemes = config.CustomThemes,
+            message = $"Saved custom theme \"{saved.Name}\" and set it as active."
+        });
+    }
+
+    /// <summary>
+    /// Deletes a saved custom theme preset by ID.
+    /// </summary>
+    [HttpDelete("CustomThemes/{id}")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult DeleteCustomTheme(string id)
+    {
+        var plugin = Plugin.Instance;
+        var config = plugin?.Configuration;
+        if (plugin is null || config is null)
+        {
+            return BadRequest(new { success = false, message = "Plugin configuration is unavailable." });
+        }
+
+        var removed = config.CustomThemes.RemoveAll(t =>
+            string.Equals(t.Id, id, StringComparison.OrdinalIgnoreCase));
+
+        if (string.Equals(config.ActiveThemeId, id, StringComparison.OrdinalIgnoreCase))
+        {
+            config.ActiveThemeId = null;
+        }
+
+        plugin.SaveConfiguration();
+
+        return Ok(new
+        {
+            success = removed > 0,
+            activeThemeId = config.ActiveThemeId,
+            customThemes = config.CustomThemes,
+            message = removed > 0 ? "Deleted custom theme." : "Custom theme not found."
+        });
+    }
+
+    private static WrappedThemeSettings CloneTheme(WrappedThemeSettings src) => new()
+    {
+        FontFamily = src.FontFamily,
+        TextColor = src.TextColor,
+        SecondaryTextColor = src.SecondaryTextColor,
+        AccentColor = src.AccentColor,
+        BackgroundStyle = src.BackgroundStyle,
+        BackgroundColorStart = src.BackgroundColorStart,
+        BackgroundColorEnd = src.BackgroundColorEnd,
+        ShowAccentGlow = src.ShowAccentGlow
+    };
 
     /// <summary>
     /// Saves which cards/slides are enabled for a specific user (or applies to all users).
@@ -527,5 +651,19 @@ public class WrappedController : ControllerBase
         public List<string>? EnabledCards { get; set; }
 
         public bool ApplyToAll { get; set; }
+    }
+
+    public class SaveThemeRequest
+    {
+        public string? ActiveThemeId { get; set; }
+
+        public WrappedThemeSettings? Theme { get; set; }
+    }
+
+    public class SaveThemeAsRequest
+    {
+        public string? Name { get; set; }
+
+        public WrappedThemeSettings? Theme { get; set; }
     }
 }

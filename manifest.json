@@ -8,12 +8,20 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.1.0",
+        "changelog": "v0.3.1-beta.1: Fix dark-mode dropdown text readability and add Save / Save As named custom themes with delete support.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.1-beta.1/jellyfin-wrapped_0.3.1.0-beta.1.zip",
+        "checksum": "2c39a2a50896b6062bae90fa68564e22",
+        "timestamp": "2026-12-12T19:30:13Z"
+      },
+      {
         "version": "0.3.0.0",
-        "changelog": "v0.3.0-beta.1: Slide Studio GUI with live 16:9 PNG slide preview, per-user card selection, and theme customization (4 embedded fonts, custom colors, solid/gradient/per-slide backgrounds, and quick presets).",
+        "changelog": "v0.3.0-beta.1: Slide Studio GUI with live 16:9 PNG slide preview, per-user card selection, and theme customization.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.0-beta.1/jellyfin-wrapped_0.3.0.0-beta.1.zip",
-        "checksum": "868dea9fca85651f31fd86148c1f6344",
-        "timestamp": "2026-12-12T18:26:12Z"
+        "checksum": "a5eef40f91771b67bc6e65c8f851e834",
+        "timestamp": "2026-12-12T18:26:07Z"
       },
       {
         "version": "0.2.6.0",
@@ -22,54 +30,6 @@
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.6-beta.1/jellyfin-wrapped_0.2.6.0-beta.1.zip",
         "checksum": "a5eef40f91771b67bc6e65c8f851e834",
         "timestamp": "2026-12-11T21:33:53Z"
-      },
-      {
-        "version": "0.2.5.0",
-        "changelog": "v0.2.5-beta.1: Remove IRequiresMediaInfoCallback.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.5-beta.1/jellyfin-wrapped_0.2.5.0-beta.1.zip",
-        "checksum": "ee59835b32e59f0f4389820a69d52d4f",
-        "timestamp": "2026-12-11T21:22:09Z"
-      },
-      {
-        "version": "0.2.4.0",
-        "changelog": "v0.2.4-beta.1: Populate H.264/AAC MediaStreams for direct play.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.4-beta.1/jellyfin-wrapped_0.2.4.0-beta.1.zip",
-        "checksum": "cf99f738a7c739e2531be4225488707e",
-        "timestamp": "2026-12-11T21:11:41Z"
-      },
-      {
-        "version": "0.2.3.0",
-        "changelog": "v0.2.3-beta.1: Auto-grant Wrapped channel access on Send/Schedule.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.3-beta.1/jellyfin-wrapped_0.2.3.0-beta.1.zip",
-        "checksum": "a6f7f9e3447c803b14bc3b9772a53867",
-        "timestamp": "2026-12-11T20:26:21Z"
-      },
-      {
-        "version": "0.2.2.0",
-        "changelog": "v0.2.2-beta.1: Register WrappedChannel in Jellyfin 12 DI.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.2-beta.1/jellyfin-wrapped_0.2.2.0-beta.1.zip",
-        "checksum": "ee59835b32e59f0f4389820a69d52d4f",
-        "timestamp": "2026-12-11T20:17:27Z"
-      },
-      {
-        "version": "0.2.1.0",
-        "changelog": "v0.2.1-beta.1: Fix JSON deserialization for Tracearr numeric fields.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.1-beta.1/jellyfin-wrapped_0.2.1.0-beta.1.zip",
-        "checksum": "b4b65c085f9914b4f3a1be38cc01bb31",
-        "timestamp": "2026-12-11T19:26:28Z"
-      },
-      {
-        "version": "0.2.0.0",
-        "changelog": "v0.2.0-beta.1: Per-user selection, draft staging, Send Now / Hide, and scheduled send.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.0-beta.1/jellyfin-wrapped_0.2.0.0-beta.1.zip",
-        "checksum": "a0c764565fbdacc798157d9b1e27d644",
-        "timestamp": "2026-12-11T19:18:53Z"
       },
       {
         "version": "0.1.0.0",

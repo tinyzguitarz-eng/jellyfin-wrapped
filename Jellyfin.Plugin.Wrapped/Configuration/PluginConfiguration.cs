@@ -85,6 +85,18 @@ public class WrappedThemeSettings
 }
 
 /// <summary>
+/// A named user-saved theme preset (XML-serializable).
+/// </summary>
+public class SavedThemePreset
+{
+    public string Id { get; set; } = string.Empty;
+
+    public string Name { get; set; } = string.Empty;
+
+    public WrappedThemeSettings Theme { get; set; } = new();
+}
+
+/// <summary>
 /// Stores which cards/slides are enabled for a specific Jellyfin user (XML-serializable).
 /// </summary>
 public class UserCardSelection
@@ -149,6 +161,16 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Gets or sets global visual theme customization settings for generated slides.
     /// </summary>
     public WrappedThemeSettings Theme { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets the optional ID of the currently active custom theme preset (or null if built-in/unsaved).
+    /// </summary>
+    public string? ActiveThemeId { get; set; }
+
+    /// <summary>
+    /// Gets or sets named custom themes saved by the admin via "Save As".
+    /// </summary>
+    public List<SavedThemePreset> CustomThemes { get; set; } = [];
 
     /// <summary>
     /// Gets or sets per-user enabled card lists. Users without an entry get all cards enabled.
