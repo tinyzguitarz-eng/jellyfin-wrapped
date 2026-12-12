@@ -5,7 +5,25 @@
     <title>Jellyfin Wrapped</title>
 </head>
 <body>
-    <div id="JellyfinWrappedConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+    <div id="JellyfinWrappedConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox">
+        <style>
+            .jw-grid { display: grid; grid-template-columns: 320px 1fr; gap: 1.5em; align-items: start; }
+            @media (max-width: 960px) { .jw-grid { grid-template-columns: 1fr; } }
+            .jw-panel { border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 1em 1.2em; background: rgba(0,0,0,0.22); }
+            .jw-card-row { display: flex; align-items: center; justify-content: space-between; gap: 0.6em; padding: 0.55em 0.65em; border-radius: 6px; cursor: pointer; border: 1px solid transparent; transition: background 0.15s, border-color 0.15s; }
+            .jw-card-row:hover { background: rgba(255,255,255,0.06); }
+            .jw-card-row.active { background: rgba(168,85,247,0.18); border-color: rgba(168,85,247,0.65); }
+            .jw-preview-box { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #090d16; border-radius: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,0.15); display: flex; align-items: center; justify-content: center; }
+            .jw-preview-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+            .jw-preview-badge { position: absolute; top: 10px; right: 10px; padding: 0.25em 0.7em; border-radius: 999px; font-size: 0.78em; font-weight: 600; background: rgba(15,23,42,0.85); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.2); }
+            .jw-color-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.85em; margin-top: 0.75em; }
+            .jw-color-field { display: flex; flex-direction: column; gap: 0.35em; font-size: 0.9em; }
+            .jw-color-field input[type="color"] { width: 100%; height: 38px; border: 1px solid rgba(255,255,255,0.2); border-radius: 6px; background: transparent; cursor: pointer; padding: 2px; }
+            .jw-presets { display: flex; flex-wrap: wrap; gap: 0.5em; margin: 0.75em 0 1em 0; }
+            .jw-preset-btn { padding: 0.35em 0.8em; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.06); color: inherit; cursor: pointer; font-size: 0.85em; }
+            .jw-preset-btn:hover { background: rgba(168,85,247,0.28); border-color: rgba(168,85,247,0.7); }
+        </style>
+
         <div data-role="content">
             <div class="content-primary">
                 <form id="JellyfinWrappedConfigForm">
@@ -34,25 +52,27 @@
                         <div class="fieldDescription">Optional UUID to limit stats to one Tracearr server.</div>
                     </div>
 
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="WrappedYear">Wrapped Year</label>
-                        <input id="WrappedYear" name="WrappedYear" type="number" is="emby-input" min="0" max="2100" />
-                        <div class="fieldDescription">Set to 0 to automatically use the current year.</div>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1em;">
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="WrappedYear">Wrapped Year</label>
+                            <input id="WrappedYear" name="WrappedYear" type="number" is="emby-input" min="0" max="2100" />
+                            <div class="fieldDescription">0 = current year.</div>
+                        </div>
+
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="ChannelName">Channel Name</label>
+                            <input id="ChannelName" name="ChannelName" type="text" is="emby-input" />
+                            <div class="fieldDescription">Channel name in Jellyfin &amp; Moonfin.</div>
+                        </div>
+
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="SlideDurationSeconds">Seconds Per Slide</label>
+                            <input id="SlideDurationSeconds" name="SlideDurationSeconds" type="number" is="emby-input" min="2" max="15" />
+                            <div class="fieldDescription">2–15 seconds per slide (default: 5).</div>
+                        </div>
                     </div>
 
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="ChannelName">Channel Name</label>
-                        <input id="ChannelName" name="ChannelName" type="text" is="emby-input" />
-                        <div class="fieldDescription">How the channel appears in Jellyfin &amp; Moonfin (default: Jellyfin Wrapped).</div>
-                    </div>
-
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="SlideDurationSeconds">Seconds Per Slide</label>
-                        <input id="SlideDurationSeconds" name="SlideDurationSeconds" type="number" is="emby-input" min="2" max="15" />
-                        <div class="fieldDescription">How long each stat slide stays on screen (2–15 seconds, default: 5).</div>
-                    </div>
-
-                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin: 1.25em 0 2em 0;">
+                    <div style="display: flex; gap: 1em; flex-wrap: wrap; margin: 1em 0 2em 0;">
                         <button is="emby-button" type="submit" class="raised button-submit">
                             <span>Save Settings</span>
                         </button>
@@ -63,25 +83,140 @@
 
                     <hr style="opacity: 0.2; margin: 2em 0;" />
 
+                    <!-- SLIDE STUDIO & CUSTOMIZATION -->
                     <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between; flex-wrap: wrap; gap: 0.75em;">
-                        <h3 class="sectionTitle" style="margin: 0;">1. Select Users &amp; Generate Wrapped</h3>
+                        <h3 class="sectionTitle" style="margin: 0;">1. Slide Studio — Preview, Cards &amp; Customization</h3>
+                        <div style="display: flex; align-items: center; gap: 0.65em;">
+                            <label for="StudioUserSelect" style="opacity: 0.85;">Customize &amp; preview for:</label>
+                            <select id="StudioUserSelect" style="padding: 0.45em 0.75em; border-radius: 5px; background: rgba(255,255,255,0.1); color: inherit; border: 1px solid rgba(255,255,255,0.22); min-width: 180px;"></select>
+                        </div>
+                    </div>
+                    <p style="opacity: 0.8; margin: 0.4em 0 1.2em 0;">
+                        Toggle which cards to include for each user, customize fonts, colors, and slide backgrounds, and preview every slide live before generating.
+                    </p>
+
+                    <div class="jw-grid">
+                        <!-- Left column: Per-User Card Selector -->
+                        <div class="jw-panel">
+                            <div style="font-weight: 600; margin-bottom: 0.6em;">Cards Included for <span id="StudioUserNameLabel">User</span></div>
+                            <div id="StudioCardList" style="display: flex; flex-direction: column; gap: 0.35em;">
+                                Loading cards...
+                            </div>
+                            <div style="display: flex; flex-direction: column; gap: 0.55em; margin-top: 1em;">
+                                <button is="emby-button" type="button" id="BtnSaveUserCards" class="raised button-submit">
+                                    <span>Save Cards for This User</span>
+                                </button>
+                                <button is="emby-button" type="button" id="BtnApplyCardsAll" class="raised">
+                                    <span>Apply Cards to All Users</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Right column: Live 16:9 Preview + Theme Controls -->
+                        <div style="display: flex; flex-direction: column; gap: 1.2em;">
+                            <div class="jw-panel">
+                                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75em; flex-wrap: wrap; gap: 0.5em;">
+                                    <strong id="PreviewSlideTitle">Intro / Title Card</strong>
+                                    <div style="display: flex; gap: 0.5em; align-items: center;">
+                                        <button is="emby-button" type="button" id="BtnPrevSlide" class="raised"><span>&larr; Prev</span></button>
+                                        <span id="PreviewSlideCounter" style="opacity: 0.8; font-size: 0.9em; min-width: 48px; text-align: center;">1 / 7</span>
+                                        <button is="emby-button" type="button" id="BtnNextSlide" class="raised"><span>Next &rarr;</span></button>
+                                    </div>
+                                </div>
+                                <div class="jw-preview-box">
+                                    <img id="PreviewSlideImage" alt="Slide preview" />
+                                    <span id="PreviewSourceBadge" class="jw-preview-badge">Loading...</span>
+                                </div>
+                                <div style="display: flex; justify-content: flex-end; gap: 0.75em; margin-top: 0.85em; flex-wrap: wrap;">
+                                    <button is="emby-button" type="button" id="BtnRegenerateSingle" class="raised button-submit">
+                                        <span>Save &amp; Regenerate Video for This User</span>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Theme & Appearance Controls -->
+                            <div class="jw-panel">
+                                <div style="font-weight: 600; margin-bottom: 0.35em;">Appearance &amp; Theme (Applies to Generated Videos)</div>
+                                <div class="jw-presets">
+                                    <button type="button" class="jw-preset-btn" data-preset="classic">Classic Multi-Color</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="midnight">Midnight Purple</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="cyber">Cyber Teal</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="cinema">Cinema Gold</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="sunset">Sunset Neon</button>
+                                </div>
+
+                                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.9em;">
+                                    <div class="jw-color-field">
+                                        <label for="ThemeFontFamily">Font Family</label>
+                                        <select id="ThemeFontFamily" style="padding: 0.5em; border-radius: 6px; background: rgba(255,255,255,0.1); color: inherit; border: 1px solid rgba(255,255,255,0.2);">
+                                            <option value="Roboto">Roboto (Clean Sans)</option>
+                                            <option value="Poppins">Poppins (Bold Geometric)</option>
+                                            <option value="DMSerifDisplay">DM Serif Display (Cinema Serif)</option>
+                                            <option value="SpaceMono">Space Mono (Retro Tech)</option>
+                                        </select>
+                                    </div>
+                                    <div class="jw-color-field">
+                                        <label for="ThemeBackgroundStyle">Slide Background</label>
+                                        <select id="ThemeBackgroundStyle" style="padding: 0.5em; border-radius: 6px; background: rgba(255,255,255,0.1); color: inherit; border: 1px solid rgba(255,255,255,0.2);">
+                                            <option value="per_slide">Curated Per-Slide Palettes</option>
+                                            <option value="gradient">Custom Gradient</option>
+                                            <option value="solid">Solid Color</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <div class="jw-color-grid">
+                                    <label class="jw-color-field">
+                                        <span>Background Start</span>
+                                        <input type="color" id="ThemeBgStart" value="#0B0F1A" />
+                                    </label>
+                                    <label class="jw-color-field" id="ThemeBgEndWrap">
+                                        <span>Background End</span>
+                                        <input type="color" id="ThemeBgEnd" value="#3B0764" />
+                                    </label>
+                                    <label class="jw-color-field">
+                                        <span>Accent Color</span>
+                                        <input type="color" id="ThemeAccent" value="#A855F7" />
+                                    </label>
+                                    <label class="jw-color-field">
+                                        <span>Primary Text</span>
+                                        <input type="color" id="ThemeText" value="#FFFFFF" />
+                                    </label>
+                                    <label class="jw-color-field">
+                                        <span>Secondary Text</span>
+                                        <input type="color" id="ThemeSecondaryText" value="#CBD5E1" />
+                                    </label>
+                                </div>
+
+                                <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 1em; flex-wrap: wrap; gap: 0.75em;">
+                                    <label style="display: flex; align-items: center; gap: 0.5em; cursor: pointer;">
+                                        <input type="checkbox" id="ThemeShowGlow" checked style="width: 18px; height: 18px;" />
+                                        <span>Show soft accent glow circles</span>
+                                    </label>
+                                    <button is="emby-button" type="button" id="BtnSaveTheme" class="raised button-submit">
+                                        <span>Save Theme</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <hr style="opacity: 0.2; margin: 2em 0;" />
+
+                    <!-- BULK GENERATE & SEND -->
+                    <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between; flex-wrap: wrap; gap: 0.75em;">
+                        <h3 class="sectionTitle" style="margin: 0;">2. Select Users &amp; Generate Wrapped</h3>
                         <div style="display: flex; gap: 0.5em;">
-                            <button is="emby-button" type="button" id="BtnSelectAll" class="raised">
-                                <span>Select All</span>
-                            </button>
-                            <button is="emby-button" type="button" id="BtnSelectNone" class="raised">
-                                <span>Select None</span>
-                            </button>
-                            <button is="emby-button" type="button" id="BtnRefreshUsers" class="raised">
-                                <span>Refresh List</span>
-                            </button>
+                            <button is="emby-button" type="button" id="BtnSelectAll" class="raised"><span>Select All</span></button>
+                            <button is="emby-button" type="button" id="BtnSelectNone" class="raised"><span>Select None</span></button>
+                            <button is="emby-button" type="button" id="BtnRefreshUsers" class="raised"><span>Refresh List</span></button>
                         </div>
                     </div>
                     <p style="opacity: 0.8; margin: 0.5em 0 1em 0;">
                         Choose which users to generate a Wrapped for. Generated videos stay <strong>hidden (Draft)</strong> until you send them below.
                     </p>
 
-                    <div id="WrappedUsersList" style="border: 1px solid rgba(255,255,255,0.12); border-radius: 6px; padding: 0.75em 1em; background: rgba(0,0,0,0.2); margin-bottom: 1.25em;">
+                    <div id="WrappedUsersList" class="jw-panel" style="margin-bottom: 1.25em;">
                         Loading users...
                     </div>
 
@@ -93,7 +228,7 @@
 
                     <hr style="opacity: 0.2; margin: 2em 0;" />
 
-                    <h3 class="sectionTitle" style="margin-bottom: 0.5em;">2. Send Wrapped (Control Visibility)</h3>
+                    <h3 class="sectionTitle" style="margin-bottom: 0.5em;">3. Send Wrapped (Control Visibility)</h3>
                     <p style="opacity: 0.8; margin: 0 0 1em 0;">
                         Users will only see their Wrapped channel in Jellyfin and Moonfin after you click <strong>Send Now</strong> or once your <strong>Scheduled Send</strong> time arrives.
                     </p>
@@ -114,12 +249,8 @@
                     </div>
 
                     <div style="display: flex; gap: 1em; flex-wrap: wrap; margin-bottom: 1.5em;">
-                        <button is="emby-button" type="button" id="BtnSaveSchedule" class="raised">
-                            <span>Save Schedule</span>
-                        </button>
-                        <button is="emby-button" type="button" id="BtnClearSchedule" class="raised">
-                            <span>Clear Schedule</span>
-                        </button>
+                        <button is="emby-button" type="button" id="BtnSaveSchedule" class="raised"><span>Save Schedule</span></button>
+                        <button is="emby-button" type="button" id="BtnClearSchedule" class="raised"><span>Clear Schedule</span></button>
                     </div>
 
                     <pre id="WrappedStatusOutput" style="margin-top: 1.5em; padding: 1em; background: rgba(0,0,0,0.35); border-radius: 6px; display: none; white-space: pre-wrap;"></pre>
@@ -136,20 +267,81 @@
                 const scheduleInput = document.querySelector('#ScheduledPublishLocal');
                 const scheduleLabel = document.querySelector('#ScheduleStatusLabel');
 
+                // Slide Studio elements
+                const studioUserSelect = document.querySelector('#StudioUserSelect');
+                const studioUserNameLabel = document.querySelector('#StudioUserNameLabel');
+                const studioCardList = document.querySelector('#StudioCardList');
+                const previewTitle = document.querySelector('#PreviewSlideTitle');
+                const previewCounter = document.querySelector('#PreviewSlideCounter');
+                const previewImg = document.querySelector('#PreviewSlideImage');
+                const previewBadge = document.querySelector('#PreviewSourceBadge');
+
+                const themeFont = document.querySelector('#ThemeFontFamily');
+                const themeBgStyle = document.querySelector('#ThemeBackgroundStyle');
+                const themeBgStart = document.querySelector('#ThemeBgStart');
+                const themeBgEnd = document.querySelector('#ThemeBgEnd');
+                const themeAccent = document.querySelector('#ThemeAccent');
+                const themeText = document.querySelector('#ThemeText');
+                const themeSecondaryText = document.querySelector('#ThemeSecondaryText');
+                const themeShowGlow = document.querySelector('#ThemeShowGlow');
+
+                let cachedUsers = [];
+                let cardCatalog = [];
+                let activeSlideIndex = 0;
+                let currentBlobUrl = null;
+                let previewDebounce = null;
+
+                const presets = {
+                    classic: { FontFamily: 'Roboto', BackgroundStyle: 'per_slide', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#3B0764', AccentColor: '#A855F7', TextColor: '#FFFFFF', SecondaryTextColor: '#CBD5E1', ShowAccentGlow: true },
+                    midnight: { FontFamily: 'Poppins', BackgroundStyle: 'gradient', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#3B0764', AccentColor: '#A855F7', TextColor: '#FFFFFF', SecondaryTextColor: '#E2E8F0', ShowAccentGlow: true },
+                    cyber: { FontFamily: 'SpaceMono', BackgroundStyle: 'gradient', BackgroundColorStart: '#041C2C', BackgroundColorEnd: '#0F4C5C', AccentColor: '#2DD4BF', TextColor: '#F8FAFC', SecondaryTextColor: '#94A3B8', ShowAccentGlow: true },
+                    cinema: { FontFamily: 'DMSerifDisplay', BackgroundStyle: 'gradient', BackgroundColorStart: '#12100E', BackgroundColorEnd: '#2B2118', AccentColor: '#F59E0B', TextColor: '#FFFBEB', SecondaryTextColor: '#D6D3D1', ShowAccentGlow: true },
+                    sunset: { FontFamily: 'Poppins', BackgroundStyle: 'gradient', BackgroundColorStart: '#1A0B2E', BackgroundColorEnd: '#5B1038', AccentColor: '#EC4899', TextColor: '#FFFFFF', SecondaryTextColor: '#FBCFE8', ShowAccentGlow: true }
+                };
+
                 function showStatus(text) {
                     statusEl.style.display = 'block';
                     statusEl.textContent = text;
                 }
 
+                function getThemeFromForm() {
+                    return {
+                        FontFamily: themeFont.value || 'Roboto',
+                        BackgroundStyle: themeBgStyle.value || 'per_slide',
+                        BackgroundColorStart: themeBgStart.value || '#0B0F1A',
+                        BackgroundColorEnd: themeBgEnd.value || '#3B0764',
+                        AccentColor: themeAccent.value || '#A855F7',
+                        TextColor: themeText.value || '#FFFFFF',
+                        SecondaryTextColor: themeSecondaryText.value || '#CBD5E1',
+                        ShowAccentGlow: !!themeShowGlow.checked
+                    };
+                }
+
+                function applyThemeToForm(t) {
+                    if (!t) return;
+                    themeFont.value = t.FontFamily || t.fontFamily || 'Roboto';
+                    themeBgStyle.value = t.BackgroundStyle || t.backgroundStyle || 'per_slide';
+                    themeBgStart.value = t.BackgroundColorStart || t.backgroundColorStart || '#0B0F1A';
+                    themeBgEnd.value = t.BackgroundColorEnd || t.backgroundColorEnd || '#3B0764';
+                    themeAccent.value = t.AccentColor || t.accentColor || '#A855F7';
+                    themeText.value = t.TextColor || t.textColor || '#FFFFFF';
+                    themeSecondaryText.value = t.SecondaryTextColor || t.secondaryTextColor || '#CBD5E1';
+                    const glow = t.ShowAccentGlow !== undefined ? t.ShowAccentGlow : (t.showAccentGlow !== undefined ? t.showAccentGlow : true);
+                    themeShowGlow.checked = !!glow;
+                }
+
                 function getCheckedUserIds() {
                     const boxes = usersListEl.querySelectorAll('input[type="checkbox"][data-user-id]');
                     const ids = [];
-                    boxes.forEach(function (cb) {
-                        if (cb.checked) {
-                            ids.push(cb.getAttribute('data-user-id'));
-                        }
-                    });
+                    boxes.forEach(function (cb) { if (cb.checked) ids.push(cb.getAttribute('data-user-id')); });
                     return ids;
+                }
+
+                function getCheckedStudioCards() {
+                    const boxes = studioCardList.querySelectorAll('input[type="checkbox"][data-card-key]');
+                    const keys = [];
+                    boxes.forEach(function (cb) { if (cb.checked) keys.push(cb.getAttribute('data-card-key')); });
+                    return keys;
                 }
 
                 function toLocalDatetimeInputValue(isoUtc) {
@@ -160,7 +352,79 @@
                     return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
                 }
 
+                function renderStudioCardList() {
+                    const selectedUid = studioUserSelect.value;
+                    const userObj = cachedUsers.find(function (u) { return u.id === selectedUid; });
+                    studioUserNameLabel.textContent = userObj ? userObj.username : 'User';
+                    const enabled = new Set((userObj && userObj.enabledCards) ? userObj.enabledCards : cardCatalog.map(function (c) { return c.key; }));
+
+                    let html = '';
+                    cardCatalog.forEach(function (card, idx) {
+                        const isActive = idx === activeSlideIndex;
+                        html += '<div class="jw-card-row ' + (isActive ? 'active' : '') + '" data-card-index="' + idx + '">'
+                            + '<label style="display:flex; align-items:center; gap:0.6em; cursor:pointer; flex:1;" onclick="event.stopPropagation();">'
+                            + '<input type="checkbox" data-card-key="' + card.key + '" ' + (enabled.has(card.key) ? 'checked' : '') + ' style="width:17px; height:17px;" />'
+                            + '<span><strong>' + card.label + '</strong><br/><span style="opacity:0.7; font-size:0.8em;">' + card.description + '</span></span>'
+                            + '</label>'
+                            + '<span style="opacity:0.7; font-size:0.82em;">Preview</span>'
+                            + '</div>';
+                    });
+                    studioCardList.innerHTML = html;
+
+                    studioCardList.querySelectorAll('.jw-card-row').forEach(function (row) {
+                        row.addEventListener('click', function () {
+                            activeSlideIndex = parseInt(row.getAttribute('data-card-index'), 10) || 0;
+                            renderStudioCardList();
+                            requestPreviewNow();
+                        });
+                    });
+                }
+
+                function requestPreviewNow() {
+                    if (!cardCatalog.length) return;
+                    const card = cardCatalog[activeSlideIndex] || cardCatalog[0];
+                    previewTitle.textContent = card.label;
+                    previewCounter.textContent = (activeSlideIndex + 1) + ' / ' + cardCatalog.length;
+                    previewBadge.textContent = 'Rendering...';
+
+                    const url = ApiClient.getUrl('JellyfinWrapped/PreviewSlide');
+                    const token = ApiClient.accessToken();
+                    fetch(url, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': 'MediaBrowser Token="' + token + '"'
+                        },
+                        body: JSON.stringify({
+                            UserId: studioUserSelect.value || null,
+                            SlideKey: card.key,
+                            Theme: getThemeFromForm()
+                        })
+                    }).then(function (resp) {
+                        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                        const src = resp.headers.get('X-Wrapped-Preview-Source');
+                        previewBadge.textContent = src === 'cached' ? 'Live User Data' : 'Sample Preview Data';
+                        return resp.blob();
+                    }).then(function (blob) {
+                        if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+                        currentBlobUrl = URL.createObjectURL(blob);
+                        previewImg.src = currentBlobUrl;
+                    }).catch(function (err) {
+                        previewBadge.textContent = 'Preview error';
+                        showStatus('Slide preview failed: ' + err);
+                    });
+                }
+
+                function schedulePreview() {
+                    if (previewDebounce) clearTimeout(previewDebounce);
+                    previewDebounce = setTimeout(requestPreviewNow, 220);
+                }
+
                 function renderUsers(res) {
+                    cachedUsers = res.users || [];
+                    cardCatalog = res.cardCatalog || [];
+                    applyThemeToForm(res.theme);
+
                     if (res.scheduledPublishUtc) {
                         scheduleInput.value = toLocalDatetimeInputValue(res.scheduledPublishUtc);
                         scheduleLabel.textContent = 'Scheduled to auto-send at: ' + new Date(res.scheduledPublishUtc).toLocaleString();
@@ -169,13 +433,33 @@
                         scheduleLabel.textContent = 'No scheduled send time set.';
                     }
 
-                    if (!res.users || res.users.length === 0) {
+                    // Populate Studio User dropdown
+                    const prevSelected = studioUserSelect.value;
+                    studioUserSelect.innerHTML = '';
+                    cachedUsers.forEach(function (u) {
+                        const opt = document.createElement('option');
+                        opt.value = u.id;
+                        opt.textContent = u.username + (u.generated ? ' (' + u.plays + ' plays)' : ' (sample)');
+                        studioUserSelect.appendChild(opt);
+                    });
+                    if (prevSelected && cachedUsers.some(function (u) { return u.id === prevSelected; })) {
+                        studioUserSelect.value = prevSelected;
+                    } else {
+                        const firstGen = cachedUsers.find(function (u) { return u.generated; });
+                        if (firstGen) studioUserSelect.value = firstGen.id;
+                    }
+
+                    renderStudioCardList();
+                    requestPreviewNow();
+
+                    // Render bulk user checklist
+                    if (!cachedUsers.length) {
                         usersListEl.innerHTML = '<div style="opacity:0.75;">No Jellyfin users found.</div>';
                         return;
                     }
 
                     let html = '<div style="display:flex; flex-direction:column; gap:0.6em;">';
-                    res.users.forEach(function (u) {
+                    cachedUsers.forEach(function (u) {
                         let badgeColor = '#64748b';
                         let badgeText = 'Not Generated';
                         if (u.canSeeNow) {
@@ -186,9 +470,10 @@
                             badgeText = 'Draft (Hidden)';
                         }
 
+                        const cardCount = (u.enabledCards ? u.enabledCards.length : cardCatalog.length);
                         const statsInfo = u.generated
-                            ? '<span style="opacity:0.8; font-size:0.9em; margin-left:0.75em;">' + u.plays + ' plays &bull; ' + u.hours + 'h</span>'
-                            : '';
+                            ? '<span style="opacity:0.8; font-size:0.9em; margin-left:0.75em;">' + u.plays + ' plays &bull; ' + u.hours + 'h &bull; ' + cardCount + ' cards</span>'
+                            : '<span style="opacity:0.65; font-size:0.85em; margin-left:0.75em;">' + cardCount + ' cards selected</span>';
 
                         html += '<label style="display:flex; align-items:center; justify-content:space-between; padding:0.45em 0.5em; border-radius:4px; background:rgba(255,255,255,0.04); cursor:pointer;">'
                             + '<span style="display:flex; align-items:center; gap:0.65em;">'
@@ -230,6 +515,123 @@
                     });
                 });
 
+                // Studio event wiring
+                studioUserSelect.addEventListener('change', function () {
+                    renderStudioCardList();
+                    requestPreviewNow();
+                });
+
+                document.querySelector('#BtnPrevSlide').addEventListener('click', function () {
+                    if (!cardCatalog.length) return;
+                    activeSlideIndex = (activeSlideIndex - 1 + cardCatalog.length) % cardCatalog.length;
+                    renderStudioCardList();
+                    requestPreviewNow();
+                });
+
+                document.querySelector('#BtnNextSlide').addEventListener('click', function () {
+                    if (!cardCatalog.length) return;
+                    activeSlideIndex = (activeSlideIndex + 1) % cardCatalog.length;
+                    renderStudioCardList();
+                    requestPreviewNow();
+                });
+
+                [themeFont, themeBgStyle, themeBgStart, themeBgEnd, themeAccent, themeText, themeSecondaryText, themeShowGlow].forEach(function (el) {
+                    el.addEventListener('input', schedulePreview);
+                    el.addEventListener('change', schedulePreview);
+                });
+
+                document.querySelectorAll('.jw-preset-btn').forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        const key = btn.getAttribute('data-preset');
+                        if (presets[key]) {
+                            applyThemeToForm(presets[key]);
+                            requestPreviewNow();
+                        }
+                    });
+                });
+
+                function saveThemeAsync() {
+                    return ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('JellyfinWrapped/SaveTheme'),
+                        contentType: 'application/json',
+                        data: JSON.stringify(getThemeFromForm()),
+                        dataType: 'json'
+                    });
+                }
+
+                function saveUserCardsAsync(applyToAll) {
+                    const cards = getCheckedStudioCards();
+                    if (cards.length === 0) {
+                        return Promise.reject('Select at least one card.');
+                    }
+                    return ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('JellyfinWrapped/UserCards'),
+                        contentType: 'application/json',
+                        data: JSON.stringify({
+                            UserId: studioUserSelect.value,
+                            EnabledCards: cards,
+                            ApplyToAll: !!applyToAll
+                        }),
+                        dataType: 'json'
+                    });
+                }
+
+                document.querySelector('#BtnSaveTheme').addEventListener('click', function () {
+                    showStatus('Saving theme settings...');
+                    saveThemeAsync().then(function (res) {
+                        showStatus(res.message || 'Theme saved.');
+                    }).catch(function (err) {
+                        showStatus('Failed to save theme: ' + (err.statusText || err));
+                    });
+                });
+
+                document.querySelector('#BtnSaveUserCards').addEventListener('click', function () {
+                    showStatus('Saving cards for user...');
+                    saveUserCardsAsync(false).then(function (res) {
+                        showStatus(res.message || 'Cards saved.');
+                        loadUsers();
+                    }).catch(function (err) {
+                        showStatus('Failed to save cards: ' + (err.statusText || err));
+                    });
+                });
+
+                document.querySelector('#BtnApplyCardsAll').addEventListener('click', function () {
+                    showStatus('Applying selected cards to all users...');
+                    saveUserCardsAsync(true).then(function (res) {
+                        showStatus(res.message || 'Applied cards to all users.');
+                        loadUsers();
+                    }).catch(function (err) {
+                        showStatus('Failed to apply cards: ' + (err.statusText || err));
+                    });
+                });
+
+                document.querySelector('#BtnRegenerateSingle').addEventListener('click', function () {
+                    const uid = studioUserSelect.value;
+                    if (!uid) return;
+                    showStatus('Saving theme & cards, then regenerating video for selected user...');
+                    saveThemeAsync()
+                        .then(function () { return saveUserCardsAsync(false); })
+                        .then(function () {
+                            return ApiClient.ajax({
+                                type: 'POST',
+                                url: ApiClient.getUrl('JellyfinWrapped/Regenerate'),
+                                contentType: 'application/json',
+                                data: JSON.stringify({ UserIds: [uid] }),
+                                dataType: 'json'
+                            });
+                        })
+                        .then(function (res) {
+                            showStatus(JSON.stringify(res, null, 2));
+                            loadUsers();
+                        })
+                        .catch(function (err) {
+                            showStatus('Failed: ' + (err.statusText || err));
+                        });
+                });
+
+                // Main settings form
                 document.querySelector('#JellyfinWrappedConfigForm').addEventListener('submit', function (e) {
                     e.preventDefault();
                     Dashboard.showLoadingMsg();
@@ -241,6 +643,7 @@
                         config.ChannelName = document.querySelector('#ChannelName').value.trim() || 'Jellyfin Wrapped';
                         config.SlideDurationSeconds = parseInt(document.querySelector('#SlideDurationSeconds').value, 10) || 5;
                         config.SelectedUserIds = getCheckedUserIds();
+                        config.Theme = getThemeFromForm();
                         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                             Dashboard.processPluginConfigurationUpdateResult(result);
                             loadUsers();
@@ -256,9 +659,7 @@
                     usersListEl.querySelectorAll('input[type="checkbox"][data-user-id]').forEach(function (cb) { cb.checked = false; });
                 });
 
-                document.querySelector('#BtnRefreshUsers').addEventListener('click', function () {
-                    loadUsers();
-                });
+                document.querySelector('#BtnRefreshUsers').addEventListener('click', function () { loadUsers(); });
 
                 document.querySelector('#BtnTestConnection').addEventListener('click', function () {
                     showStatus('Testing connection to Tracearr...');
@@ -284,13 +685,15 @@
                         showStatus('Please select at least one user first.');
                         return;
                     }
-                    showStatus('Generating Wrapped videos for ' + userIds.length + ' selected user(s)...');
-                    ApiClient.ajax({
-                        type: 'POST',
-                        url: ApiClient.getUrl('JellyfinWrapped/Regenerate'),
-                        contentType: 'application/json',
-                        data: JSON.stringify({ UserIds: userIds }),
-                        dataType: 'json'
+                    showStatus('Saving theme and generating Wrapped videos for ' + userIds.length + ' selected user(s)...');
+                    saveThemeAsync().then(function () {
+                        return ApiClient.ajax({
+                            type: 'POST',
+                            url: ApiClient.getUrl('JellyfinWrapped/Regenerate'),
+                            contentType: 'application/json',
+                            data: JSON.stringify({ UserIds: userIds }),
+                            dataType: 'json'
+                        });
                     }).then(function (res) {
                         showStatus(JSON.stringify(res, null, 2));
                         loadUsers();
@@ -317,44 +720,26 @@
 
                 document.querySelector('#BtnSendNow').addEventListener('click', function () {
                     const userIds = getCheckedUserIds();
-                    if (userIds.length === 0) {
-                        showStatus('Please select at least one user to send to.');
-                        return;
-                    }
+                    if (userIds.length === 0) { showStatus('Please select at least one user to send to.'); return; }
                     callPublish({ Action: 'send', UserIds: userIds }, 'Sending Wrapped to selected user(s)...');
                 });
 
                 document.querySelector('#BtnUnsend').addEventListener('click', function () {
                     const userIds = getCheckedUserIds();
-                    if (userIds.length === 0) {
-                        showStatus('Please select at least one user to hide.');
-                        return;
-                    }
+                    if (userIds.length === 0) { showStatus('Please select at least one user to hide.'); return; }
                     callPublish({ Action: 'unsend', UserIds: userIds }, 'Hiding Wrapped for selected user(s)...');
                 });
 
                 document.querySelector('#BtnSaveSchedule').addEventListener('click', function () {
                     const raw = scheduleInput.value;
-                    if (!raw) {
-                        showStatus('Pick a date and time first, or click Clear Schedule.');
-                        return;
-                    }
+                    if (!raw) { showStatus('Pick a date and time first, or click Clear Schedule.'); return; }
                     const dt = new Date(raw);
-                    if (isNaN(dt.getTime())) {
-                        showStatus('Invalid date/time selected.');
-                        return;
-                    }
-                    callPublish(
-                        { Action: 'schedule', UserIds: getCheckedUserIds(), ScheduledPublishUtc: dt.toISOString() },
-                        'Saving scheduled send time...'
-                    );
+                    if (isNaN(dt.getTime())) { showStatus('Invalid date/time selected.'); return; }
+                    callPublish({ Action: 'schedule', UserIds: getCheckedUserIds(), ScheduledPublishUtc: dt.toISOString() }, 'Saving scheduled send time...');
                 });
 
                 document.querySelector('#BtnClearSchedule').addEventListener('click', function () {
-                    callPublish(
-                        { Action: 'schedule', UserIds: getCheckedUserIds(), ScheduledPublishUtc: null },
-                        'Clearing scheduled send time...'
-                    );
+                    callPublish({ Action: 'schedule', UserIds: getCheckedUserIds(), ScheduledPublishUtc: null }, 'Clearing scheduled send time...');
                 });
             })();
         </script>

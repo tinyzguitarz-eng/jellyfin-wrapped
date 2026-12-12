@@ -249,4 +249,79 @@ public class WrappedStatsServiceTests
         Assert.False(IsVisible(adminItem.Tags, kidsBlocked));
         Assert.False(IsVisible(skylorItem.Tags, kidsBlocked));
     }
+
+    [Fact]
+    public void PerUserCardSelection_AndXmlRoundTrip_WorksCleanly()
+    {
+        var userA = Guid.NewGuid();
+        var userB = Guid.NewGuid();
+        var config = new PluginConfiguration
+        {
+            Theme = new WrappedThemeSettings
+            {
+                FontFamily = "Poppins",
+                BackgroundStyle = "gradient",
+                BackgroundColorStart = "#111827",
+                BackgroundColorEnd = "#4C1D95",
+                AccentColor = "#EC4899",
+                TextColor = "#FFFFFF",
+                SecondaryTextColor = "#FBCFE8",
+                ShowAccentGlow = false
+            }
+        };
+
+        config.SetEnabledCardsForUser(userA.ToString("N"), [WrappedCardKeys.Intro, WrappedCardKeys.TopMovies, WrappedCardKeys.Outro]);
+
+        // Round-trip via System.Xml.Serialization.XmlSerializer (same serializer Jellyfin uses)
+        var serializer = new System.Xml.Serialization.XmlSerializer(typeof(PluginConfiguration));
+        using var sw = new StringWriter();
+        serializer.Serialize(sw, config);
+        using var sr = new StringReader(sw.ToString());
+        var roundTripped = (PluginConfiguration)serializer.Deserialize(sr)!;
+
+        Assert.Equal("Poppins", roundTripped.Theme.FontFamily);
+        Assert.Equal("gradient", roundTripped.Theme.BackgroundStyle);
+        Assert.False(roundTripped.Theme.ShowAccentGlow);
+
+        var cardsA = roundTripped.GetEnabledCardsForUser(userA);
+        Assert.Equal([WrappedCardKeys.Intro, WrappedCardKeys.TopMovies, WrappedCardKeys.Outro], cardsA);
+
+        // Unconfigured user defaults to all 7 cards
+        var cardsB = roundTripped.GetEnabledCardsForUser(userB);
+        Assert.Equal(WrappedCardKeys.All.Count, cardsB.Count);
+    }
+
+    [Fact]
+    public void RenderSlidePreviewPng_WorksForAllFontsThemesAndSlides()
+    {
+        var generator = new WrappedVideoGenerator(null!, null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<WrappedVideoGenerator>.Instance);
+        var stats = WrappedVideoGenerator.BuildSampleStats(Guid.NewGuid(), "Skylor", 2026);
+
+        var styles = new[] { "per_slide", "gradient", "solid" };
+        for (int i = 0; i < WrappedVideoGenerator.AvailableFonts.Count; i++)
+        {
+            var theme = new WrappedThemeSettings
+            {
+                FontFamily = WrappedVideoGenerator.AvailableFonts[i],
+                BackgroundStyle = styles[i % styles.Length],
+                BackgroundColorStart = "#0B0F1A",
+                BackgroundColorEnd = "#3B0764",
+                AccentColor = "#F59E0B",
+                TextColor = "#FFFFFF",
+                SecondaryTextColor = "#CBD5E1",
+                ShowAccentGlow = true
+            };
+
+            foreach (var key in WrappedCardKeys.All)
+            {
+                var png = generator.RenderSlidePreviewPng(stats, key, theme, 640);
+                Assert.True(png.Length > 2000, $"Expected non-empty PNG for {theme.FontFamily}/{key}");
+                // PNG magic header: 89 50 4E 47
+                Assert.Equal(0x89, png[0]);
+                Assert.Equal(0x50, png[1]);
+                Assert.Equal(0x4E, png[2]);
+                Assert.Equal(0x47, png[3]);
+            }
+        }
+    }
 }

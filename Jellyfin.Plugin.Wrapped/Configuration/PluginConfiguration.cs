@@ -3,6 +3,98 @@ using MediaBrowser.Model.Plugins;
 namespace Jellyfin.Plugin.Wrapped.Configuration;
 
 /// <summary>
+/// Canonical card/slide keys supported by the Wrapped video generator.
+/// </summary>
+public static class WrappedCardKeys
+{
+    public const string Intro = "intro";
+    public const string Overview = "overview";
+    public const string TopShows = "top_shows";
+    public const string TopMovies = "top_movies";
+    public const string TopGenres = "top_genres";
+    public const string Habits = "habits";
+    public const string Outro = "outro";
+
+    public static readonly IReadOnlyList<string> All =
+    [
+        Intro,
+        Overview,
+        TopShows,
+        TopMovies,
+        TopGenres,
+        Habits,
+        Outro
+    ];
+
+    public static readonly IReadOnlyList<(string Key, string Label, string Description)> Catalog =
+    [
+        (Intro, "Intro / Title Card", "Year title and personalized greeting"),
+        (Overview, "Watch Time & Plays", "Total hours watched, plays, movies, and episodes"),
+        (TopShows, "Top 5 TV Shows", "Most-watched series with episode counts and hours"),
+        (TopMovies, "Top 5 Movies", "Most-watched feature films of the year"),
+        (TopGenres, "Top 5 Genres", "Favorite genres ranked by play count"),
+        (Habits, "Viewing Habits", "Favorite client/device, busiest month, top day, and biggest binge"),
+        (Outro, "Summary / Outro Card", "Final recap and sign-off for next year")
+    ];
+}
+
+/// <summary>
+/// Visual customization settings for generated Wrapped slides and posters.
+/// </summary>
+public class WrappedThemeSettings
+{
+    /// <summary>
+    /// Font family name: Roboto, Poppins, DMSerifDisplay, or SpaceMono.
+    /// </summary>
+    public string FontFamily { get; set; } = "Roboto";
+
+    /// <summary>
+    /// Primary heading &amp; value text color (hex).
+    /// </summary>
+    public string TextColor { get; set; } = "#FFFFFF";
+
+    /// <summary>
+    /// Subtitle &amp; label text color (hex).
+    /// </summary>
+    public string SecondaryTextColor { get; set; } = "#CBD5E1";
+
+    /// <summary>
+    /// Accent color for bars, badges, highlights, and glow (hex).
+    /// </summary>
+    public string AccentColor { get; set; } = "#A855F7";
+
+    /// <summary>
+    /// Background mode: "per_slide" (curated per-slide palettes), "gradient", or "solid".
+    /// </summary>
+    public string BackgroundStyle { get; set; } = "per_slide";
+
+    /// <summary>
+    /// Primary/top-left background color for gradient or solid mode (hex).
+    /// </summary>
+    public string BackgroundColorStart { get; set; } = "#0B0F1A";
+
+    /// <summary>
+    /// Secondary/bottom-right background color for gradient mode (hex).
+    /// </summary>
+    public string BackgroundColorEnd { get; set; } = "#3B0764";
+
+    /// <summary>
+    /// Whether to draw soft glowing accent circles behind slide content.
+    /// </summary>
+    public bool ShowAccentGlow { get; set; } = true;
+}
+
+/// <summary>
+/// Stores which cards/slides are enabled for a specific Jellyfin user (XML-serializable).
+/// </summary>
+public class UserCardSelection
+{
+    public string UserId { get; set; } = string.Empty;
+
+    public List<string> EnabledCards { get; set; } = [];
+}
+
+/// <summary>
 /// Configuration for the Jellyfin Wrapped plugin.
 /// </summary>
 public class PluginConfiguration : BasePluginConfiguration
@@ -54,6 +146,16 @@ public class PluginConfiguration : BasePluginConfiguration
     public DateTime? ScheduledPublishUtc { get; set; }
 
     /// <summary>
+    /// Gets or sets global visual theme customization settings for generated slides.
+    /// </summary>
+    public WrappedThemeSettings Theme { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets per-user enabled card lists. Users without an entry get all cards enabled.
+    /// </summary>
+    public List<UserCardSelection> UserCards { get; set; } = [];
+
+    /// <summary>
     /// Gets or sets a version stamp incremented when Wrapped videos or visibility change to bust Jellyfin's channel cache.
     /// </summary>
     public string DataVersion { get; set; } = "1";
@@ -73,6 +175,61 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Normalizes a GUID to lowercase 32-char hex ("N" format).
     /// </summary>
     public static string NormalizeUserId(Guid userId) => userId.ToString("N");
+
+    /// <summary>
+    /// Returns the ordered list of enabled card keys for the specified user (defaults to all cards).
+    /// </summary>
+    public List<string> GetEnabledCardsForUser(Guid userId) => GetEnabledCardsForUser(NormalizeUserId(userId));
+
+    /// <summary>
+    /// Returns the ordered list of enabled card keys for the specified user (defaults to all cards).
+    /// </summary>
+    public List<string> GetEnabledCardsForUser(string userId)
+    {
+        var normalized = NormalizeUserId(userId);
+        var entry = UserCards.FirstOrDefault(u =>
+            string.Equals(NormalizeUserId(u.UserId), normalized, StringComparison.OrdinalIgnoreCase));
+
+        if (entry is null || entry.EnabledCards is null || entry.EnabledCards.Count == 0)
+        {
+            return [.. WrappedCardKeys.All];
+        }
+
+        var enabledSet = entry.EnabledCards.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var ordered = WrappedCardKeys.All.Where(k => enabledSet.Contains(k)).ToList();
+        return ordered.Count > 0 ? ordered : [.. WrappedCardKeys.All];
+    }
+
+    /// <summary>
+    /// Sets the enabled card keys for a specific user.
+    /// </summary>
+    public void SetEnabledCardsForUser(string userId, IEnumerable<string> cardKeys)
+    {
+        var normalized = NormalizeUserId(userId);
+        var validSet = WrappedCardKeys.All.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var cleaned = cardKeys
+            .Where(k => !string.IsNullOrWhiteSpace(k) && validSet.Contains(k.Trim()))
+            .Select(k => k.Trim().ToLowerInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var existing = UserCards.FirstOrDefault(u =>
+            string.Equals(NormalizeUserId(u.UserId), normalized, StringComparison.OrdinalIgnoreCase));
+
+        if (existing is not null)
+        {
+            existing.UserId = normalized;
+            existing.EnabledCards = cleaned;
+        }
+        else
+        {
+            UserCards.Add(new UserCardSelection
+            {
+                UserId = normalized,
+                EnabledCards = cleaned
+            });
+        }
+    }
 
     /// <summary>
     /// Returns true if the given user is allowed to see their Wrapped right now

@@ -8,8 +8,16 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.0.0",
+        "changelog": "v0.3.0-beta.1: Slide Studio GUI with live 16:9 PNG slide preview, per-user card selection, and theme customization (4 embedded fonts, custom colors, solid/gradient/per-slide backgrounds, and quick presets).",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.0-beta.1/jellyfin-wrapped_0.3.0.0-beta.1.zip",
+        "checksum": "868dea9fca85651f31fd86148c1f6344",
+        "timestamp": "2026-12-12T18:26:12Z"
+      },
+      {
         "version": "0.2.6.0",
-        "changelog": "v0.2.6-beta.1: Fix Jellyfin 12 playback (leave MediaSourceInfo.Id null so NormalizeMediaSources assigns item.Id), fix multi-user channel item clobbering via per-user BlockedTags isolation, set OfficialRating=G, and auto-refresh channel on Send.",
+        "changelog": "v0.2.6-beta.1: Fix Jellyfin 12 playback and multi-user channel isolation.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.6-beta.1/jellyfin-wrapped_0.2.6.0-beta.1.zip",
         "checksum": "a5eef40f91771b67bc6e65c8f851e834",
@@ -17,7 +25,7 @@
       },
       {
         "version": "0.2.5.0",
-        "changelog": "v0.2.5-beta.1: Remove IRequiresMediaInfoCallback so Jellyfin 12 uses static MediaSources directly.",
+        "changelog": "v0.2.5-beta.1: Remove IRequiresMediaInfoCallback.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.5-beta.1/jellyfin-wrapped_0.2.5.0-beta.1.zip",
         "checksum": "ee59835b32e59f0f4389820a69d52d4f",
@@ -41,7 +49,7 @@
       },
       {
         "version": "0.2.2.0",
-        "changelog": "v0.2.2-beta.1: Register WrappedChannel in Jellyfin 12 DI and implement ISupportsLatestMedia.",
+        "changelog": "v0.2.2-beta.1: Register WrappedChannel in Jellyfin 12 DI.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.2-beta.1/jellyfin-wrapped_0.2.2.0-beta.1.zip",
         "checksum": "ee59835b32e59f0f4389820a69d52d4f",
@@ -49,7 +57,7 @@
       },
       {
         "version": "0.2.1.0",
-        "changelog": "v0.2.1-beta.1: Fix JSON deserialization for stringified or floating-point Tracearr numeric fields.",
+        "changelog": "v0.2.1-beta.1: Fix JSON deserialization for Tracearr numeric fields.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.1-beta.1/jellyfin-wrapped_0.2.1.0-beta.1.zip",
         "checksum": "b4b65c085f9914b4f3a1be38cc01bb31",

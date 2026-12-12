@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Wrapped.Api;
 
 /// <summary>
-/// Admin & media helper endpoints for the Jellyfin Wrapped plugin.
+/// Admin &amp; media helper endpoints for the Jellyfin Wrapped plugin.
 /// </summary>
 [ApiController]
 [Route("JellyfinWrapped")]
@@ -38,7 +38,8 @@ public class WrappedController : ControllerBase
     }
 
     /// <summary>
-    /// Lists all Jellyfin users along with their Wrapped selection, generation, and send/visibility status.
+    /// Lists all Jellyfin users along with their Wrapped selection, generation, send status,
+    /// per-user enabled cards, global theme settings, and card/font catalogs.
     /// </summary>
     [HttpGet("Users")]
     [Authorize(Policy = Policies.RequiresElevation)]
@@ -78,7 +79,8 @@ public class WrappedController : ControllerBase
                 canSeeNow,
                 plays = stats?.TotalPlays ?? 0,
                 hours = stats?.TotalHours ?? 0,
-                generatedAt = stats?.GeneratedAt
+                generatedAt = stats?.GeneratedAt,
+                enabledCards = config?.GetEnabledCardsForUser(user.Id) ?? [.. WrappedCardKeys.All]
             });
         }
 
@@ -86,7 +88,135 @@ public class WrappedController : ControllerBase
         {
             year,
             scheduledPublishUtc = config?.ScheduledPublishUtc,
+            theme = config?.Theme ?? new WrappedThemeSettings(),
+            availableFonts = WrappedVideoGenerator.AvailableFonts,
+            cardCatalog = WrappedCardKeys.Catalog.Select(c => new
+            {
+                key = c.Key,
+                label = c.Label,
+                description = c.Description
+            }),
             users = items
+        });
+    }
+
+    /// <summary>
+    /// Renders a live PNG preview of any card/slide using the user's cached stats (or sample data)
+    /// and the supplied theme customization.
+    /// </summary>
+    [HttpPost("PreviewSlide")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> PreviewSlide(
+        [FromBody] PreviewSlideRequest request,
+        CancellationToken cancellationToken)
+    {
+        var config = Plugin.Instance?.Configuration;
+        var year = config?.GetEffectiveYear() ?? DateTime.UtcNow.Year;
+        var slideKey = string.IsNullOrWhiteSpace(request.SlideKey) ? WrappedCardKeys.Intro : request.SlideKey.Trim();
+
+        Models.UserWrappedStats? stats = null;
+        string username = "Viewer";
+        Guid userGuid = Guid.Empty;
+
+        if (!string.IsNullOrWhiteSpace(request.UserId) && Guid.TryParse(request.UserId, out userGuid))
+        {
+            var user = _userManager.GetUserById(userGuid);
+            if (user is not null)
+            {
+                username = user.Username;
+            }
+
+            stats = await _videoGenerator.ReadCachedStatsAsync(year, userGuid, cancellationToken).ConfigureAwait(false);
+        }
+
+        var usingSample = stats is null;
+        stats ??= WrappedVideoGenerator.BuildSampleStats(userGuid, username, year);
+
+        var theme = request.Theme ?? config?.Theme ?? new WrappedThemeSettings();
+        var pngBytes = _videoGenerator.RenderSlidePreviewPng(stats, slideKey, theme, 960);
+
+        Response.Headers["X-Wrapped-Preview-Source"] = usingSample ? "sample" : "cached";
+        return File(pngBytes, "image/png");
+    }
+
+    /// <summary>
+    /// Saves global slide theme customization settings.
+    /// </summary>
+    [HttpPost("SaveTheme")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult SaveTheme([FromBody] WrappedThemeSettings theme)
+    {
+        var plugin = Plugin.Instance;
+        var config = plugin?.Configuration;
+        if (plugin is null || config is null)
+        {
+            return BadRequest(new { success = false, message = "Plugin configuration is unavailable." });
+        }
+
+        config.Theme = theme ?? new WrappedThemeSettings();
+        plugin.SaveConfiguration();
+
+        return Ok(new
+        {
+            success = true,
+            theme = config.Theme,
+            message = "Saved slide theme settings. Regenerate user videos to apply the new style to their MP4s."
+        });
+    }
+
+    /// <summary>
+    /// Saves which cards/slides are enabled for a specific user (or applies to all users).
+    /// </summary>
+    [HttpPost("UserCards")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult SaveUserCards([FromBody] SaveUserCardsRequest request)
+    {
+        var plugin = Plugin.Instance;
+        var config = plugin?.Configuration;
+        if (plugin is null || config is null)
+        {
+            return BadRequest(new { success = false, message = "Plugin configuration is unavailable." });
+        }
+
+        var cards = request.EnabledCards ?? [];
+        if (cards.Count == 0)
+        {
+            return BadRequest(new { success = false, message = "Select at least one card to include." });
+        }
+
+        if (request.ApplyToAll)
+        {
+            var allUsers = _userManager.GetUsers().ToList();
+            foreach (var user in allUsers)
+            {
+                config.SetEnabledCardsForUser(PluginConfiguration.NormalizeUserId(user.Id), cards);
+            }
+
+            plugin.SaveConfiguration();
+            return Ok(new
+            {
+                success = true,
+                message = $"Applied {cards.Count} selected card(s) to all {allUsers.Count} user(s)."
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(request.UserId))
+        {
+            return BadRequest(new { success = false, message = "UserId is required." });
+        }
+
+        config.SetEnabledCardsForUser(request.UserId, cards);
+        plugin.SaveConfiguration();
+
+        return Ok(new
+        {
+            success = true,
+            userId = PluginConfiguration.NormalizeUserId(request.UserId),
+            enabledCards = config.GetEnabledCardsForUser(request.UserId),
+            message = $"Saved {cards.Count} card(s) for user."
         });
     }
 
@@ -379,5 +509,23 @@ public class WrappedController : ControllerBase
         public List<string>? UserIds { get; set; }
 
         public DateTime? ScheduledPublishUtc { get; set; }
+    }
+
+    public class PreviewSlideRequest
+    {
+        public string? UserId { get; set; }
+
+        public string? SlideKey { get; set; }
+
+        public WrappedThemeSettings? Theme { get; set; }
+    }
+
+    public class SaveUserCardsRequest
+    {
+        public string? UserId { get; set; }
+
+        public List<string>? EnabledCards { get; set; }
+
+        public bool ApplyToAll { get; set; }
     }
 }

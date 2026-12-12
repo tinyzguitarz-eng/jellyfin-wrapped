@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Models;
 using MediaBrowser.Controller.MediaEncoding;
 using Microsoft.Extensions.Logging;
@@ -17,7 +18,8 @@ using SixLabors.ImageSharp.Processing;
 namespace Jellyfin.Plugin.Wrapped.Services;
 
 /// <summary>
-/// Renders personalized Wrapped stat slides, posters, and MP4 videos using ImageSharp and Jellyfin's FFmpeg.
+/// Renders personalized Wrapped stat slides, live PNG previews, posters, and MP4 videos
+/// using ImageSharp + embedded fonts + Jellyfin's built-in FFmpeg.
 /// </summary>
 public class WrappedVideoGenerator
 {
@@ -29,14 +31,21 @@ public class WrappedVideoGenerator
     private readonly WrappedStatsService _statsService;
     private readonly ILogger<WrappedVideoGenerator> _logger;
 
-    private readonly FontFamily _regularFamily;
-    private readonly FontFamily _boldFamily;
+    private readonly Dictionary<string, (FontFamily Regular, FontFamily Bold)> _fontPairs;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _userLocks = new();
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true
     };
+
+    public static readonly IReadOnlyList<string> AvailableFonts =
+    [
+        "Roboto",
+        "Poppins",
+        "DMSerifDisplay",
+        "SpaceMono"
+    ];
 
     public WrappedVideoGenerator(
         IMediaEncoder mediaEncoder,
@@ -50,8 +59,21 @@ public class WrappedVideoGenerator
         _logger = logger;
 
         var fonts = new FontCollection();
-        _regularFamily = LoadEmbeddedFont(fonts, "Roboto-Regular.ttf");
-        _boldFamily = LoadEmbeddedFont(fonts, "Roboto-Bold.ttf");
+        var robotoReg = LoadEmbeddedFont(fonts, "Roboto-Regular.ttf");
+        var robotoBold = LoadEmbeddedFont(fonts, "Roboto-Bold.ttf");
+        var poppinsReg = TryLoadEmbeddedFont(fonts, "Poppins-Regular.ttf") ?? robotoReg;
+        var poppinsBold = TryLoadEmbeddedFont(fonts, "Poppins-Bold.ttf") ?? robotoBold;
+        var dmSerif = TryLoadEmbeddedFont(fonts, "DMSerifDisplay-Regular.ttf") ?? robotoBold;
+        var spaceReg = TryLoadEmbeddedFont(fonts, "SpaceMono-Regular.ttf") ?? robotoReg;
+        var spaceBold = TryLoadEmbeddedFont(fonts, "SpaceMono-Bold.ttf") ?? robotoBold;
+
+        _fontPairs = new Dictionary<string, (FontFamily Regular, FontFamily Bold)>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Roboto"] = (robotoReg, robotoBold),
+            ["Poppins"] = (poppinsReg, poppinsBold),
+            ["DMSerifDisplay"] = (robotoReg, dmSerif),
+            ["SpaceMono"] = (spaceReg, spaceBold)
+        };
     }
 
     public static string GetUserDirectory(int year, Guid userId)
@@ -85,7 +107,8 @@ public class WrappedVideoGenerator
 
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         var year = Plugin.Instance?.Configuration.GetEffectiveYear() ?? DateTime.UtcNow.Year;
-        RenderPosterImage(path, year, null, null);
+        var theme = Plugin.Instance?.Configuration.Theme ?? new WrappedThemeSettings();
+        RenderPosterImage(path, year, null, null, theme);
         return path;
     }
 
@@ -113,7 +136,81 @@ public class WrappedVideoGenerator
     }
 
     /// <summary>
-    /// Generates (or regenerates) stats, poster, and MP4 video for a single Jellyfin user.
+    /// Builds realistic sample stats for previewing slides before a user's Wrapped has been generated.
+    /// </summary>
+    public static UserWrappedStats BuildSampleStats(Guid userId, string username, int year)
+    {
+        return new UserWrappedStats
+        {
+            JellyfinUserId = userId,
+            Username = string.IsNullOrWhiteSpace(username) ? "Viewer" : username,
+            Year = year,
+            TotalWatchTimeMs = 1_125_000_000, // 312.5 hours
+            TotalPlays = 418,
+            MoviesWatched = 84,
+            UniqueMovies = 76,
+            EpisodesWatched = 334,
+            UniqueShows = 19,
+            TopShows =
+            [
+                new RankedStatItem { Name = "Severance", Count = 28, WatchTimeMs = 98_000_000 },
+                new RankedStatItem { Name = "Ozark", Count = 24, WatchTimeMs = 86_000_000 },
+                new RankedStatItem { Name = "Andor", Count = 18, WatchTimeMs = 62_000_000 },
+                new RankedStatItem { Name = "The Bear", Count = 22, WatchTimeMs = 44_000_000 },
+                new RankedStatItem { Name = "Silo", Count = 14, WatchTimeMs = 41_000_000 }
+            ],
+            TopMovies =
+            [
+                new RankedStatItem { Name = "Dune: Part Two (2024)", Count = 3, WatchTimeMs = 29_800_000 },
+                new RankedStatItem { Name = "Interstellar (2014)", Count = 2, WatchTimeMs = 20_200_000 },
+                new RankedStatItem { Name = "Blade Runner 2049 (2017)", Count = 2, WatchTimeMs = 19_600_000 },
+                new RankedStatItem { Name = "Arrival (2016)", Count = 2, WatchTimeMs = 13_900_000 },
+                new RankedStatItem { Name = "Spider-Man: Across the Spider-Verse (2023)", Count = 1, WatchTimeMs = 8_400_000 }
+            ],
+            TopGenres =
+            [
+                new RankedStatItem { Name = "Sci-Fi", Count = 164 },
+                new RankedStatItem { Name = "Drama", Count = 142 },
+                new RankedStatItem { Name = "Thriller", Count = 98 },
+                new RankedStatItem { Name = "Comedy", Count = 74 },
+                new RankedStatItem { Name = "Action", Count = 61 }
+            ],
+            FavoriteDevice = "Moonfin",
+            FavoriteDevicePlays = 342,
+            MostActiveMonth = "November",
+            MostActiveMonthMs = 172_800_000,
+            FavoriteDayOfWeek = "Saturday",
+            LongestBingeDate = "November 14, " + year,
+            LongestBingeMs = 28_800_000
+        };
+    }
+
+    /// <summary>
+    /// Renders a single slide in memory as a PNG byte array for live preview in the Dashboard Slide Studio.
+    /// </summary>
+    public byte[] RenderSlidePreviewPng(
+        UserWrappedStats stats,
+        string slideKey,
+        WrappedThemeSettings? themeOverride = null,
+        int previewWidth = 960)
+    {
+        var theme = themeOverride ?? Plugin.Instance?.Configuration.Theme ?? new WrappedThemeSettings();
+        using var img = RenderSingleSlideImage(stats, slideKey, theme);
+
+        if (previewWidth > 0 && previewWidth < SlideWidth)
+        {
+            var previewHeight = (int)Math.Round(previewWidth * (SlideHeight / (double)SlideWidth));
+            img.Mutate(ctx => ctx.Resize(previewWidth, previewHeight));
+        }
+
+        using var ms = new MemoryStream();
+        img.SaveAsPng(ms);
+        return ms.ToArray();
+    }
+
+    /// <summary>
+    /// Generates (or regenerates) stats, poster, and MP4 video for a single Jellyfin user
+    /// using their configured enabled cards and the active theme customization.
     /// </summary>
     public async Task<UserWrappedStats> GenerateForUserAsync(
         Guid userId,
@@ -128,6 +225,9 @@ public class WrappedVideoGenerator
         try
         {
             var config = Plugin.Instance?.Configuration;
+            var theme = config?.Theme ?? new WrappedThemeSettings();
+            var enabledCards = config?.GetEnabledCardsForUser(userId) ?? [.. WrappedCardKeys.All];
+
             IReadOnlyList<TracearrUser> tracearrUsers = prefetchedTracearrUsers ?? [];
             if (prefetchedTracearrUsers is null &&
                 config is not null &&
@@ -153,9 +253,9 @@ public class WrappedVideoGenerator
 
             // Render poster.png
             var posterPath = GetPosterPath(year, userId);
-            RenderPosterImage(posterPath, year, username, stats);
+            RenderPosterImage(posterPath, year, username, stats, theme);
 
-            // Render slides to temp folder and stitch into MP4
+            // Render enabled slides to temp folder and stitch into MP4
             var slidesDir = System.IO.Path.Combine(outDir, "slides");
             if (Directory.Exists(slidesDir))
             {
@@ -163,13 +263,12 @@ public class WrappedVideoGenerator
             }
 
             Directory.CreateDirectory(slidesDir);
-            var slidePaths = RenderAllSlides(stats, slidesDir);
+            var slidePaths = RenderSelectedSlides(stats, slidesDir, enabledCards, theme);
 
             var slideDuration = Math.Clamp(config?.SlideDurationSeconds ?? 5, 2, 15);
             var videoPath = GetVideoPath(year, userId);
             await EncodeSlidesToMp4Async(slidePaths, videoPath, slideDuration, cancellationToken).ConfigureAwait(false);
 
-            // Clean up intermediate slide PNGs
             try
             {
                 Directory.Delete(slidesDir, true);
@@ -180,9 +279,10 @@ public class WrappedVideoGenerator
             }
 
             _logger.LogInformation(
-                "Generated {Year} Wrapped video for {Username} ({Plays} plays, {Hours}h) at {Path}",
+                "Generated {Year} Wrapped video for {Username} ({Slides} slides, {Plays} plays, {Hours}h) at {Path}",
                 year,
                 username,
+                slidePaths.Count,
                 stats.TotalPlays,
                 stats.TotalHours,
                 videoPath);
@@ -197,178 +297,265 @@ public class WrappedVideoGenerator
 
     public long EstimateVideoDurationTicks(UserWrappedStats stats)
     {
-        var slideCount = 3; // Intro + Watch Time + Outro
-        if (stats.TotalPlays == 0)
-        {
-            slideCount = 2;
-        }
-        else
-        {
-            if (stats.TopShows.Count > 0) slideCount++;
-            if (stats.TopMovies.Count > 0) slideCount++;
-            if (stats.TopGenres.Count > 0) slideCount++;
-            if (!string.IsNullOrWhiteSpace(stats.FavoriteDevice) || !string.IsNullOrWhiteSpace(stats.MostActiveMonth)) slideCount++;
-        }
-
-        var slideDuration = Math.Clamp(Plugin.Instance?.Configuration.SlideDurationSeconds ?? 5, 2, 15);
-        return TimeSpan.FromSeconds(slideCount * slideDuration).Ticks;
+        var config = Plugin.Instance?.Configuration;
+        var enabledCards = config?.GetEnabledCardsForUser(stats.JellyfinUserId) ?? [.. WrappedCardKeys.All];
+        var slideCount = GetEffectiveSlideKeys(stats, enabledCards).Count;
+        var slideDuration = Math.Clamp(config?.SlideDurationSeconds ?? 5, 2, 15);
+        return TimeSpan.FromSeconds(Math.Max(1, slideCount) * slideDuration).Ticks;
     }
 
-    private List<string> RenderAllSlides(UserWrappedStats stats, string slidesDir)
+    /// <summary>
+    /// Determines which slides will actually be rendered for a user given their stats and enabled card list.
+    /// </summary>
+    public static List<string> GetEffectiveSlideKeys(UserWrappedStats stats, IReadOnlyList<string> enabledCards)
     {
-        var paths = new List<string>();
-        int idx = 1;
-
-        string NextPath() => System.IO.Path.Combine(slidesDir, $"slide_{idx++:D2}.png");
-
-        // Slide 1: Intro
-        var intro = NextPath();
-        RenderIntroSlide(intro, stats);
-        paths.Add(intro);
-
         if (stats.TotalPlays == 0)
         {
-            var empty = NextPath();
-            RenderEmptySlide(empty, stats);
-            paths.Add(empty);
-            return paths;
+            return [WrappedCardKeys.Intro, "empty"];
         }
 
-        // Slide 2: Overview / Total Watch Time
-        var overview = NextPath();
-        RenderOverviewSlide(overview, stats);
-        paths.Add(overview);
-
-        // Slide 3: Top TV Shows
-        if (stats.TopShows.Count > 0)
+        var result = new List<string>();
+        foreach (var key in enabledCards)
         {
-            var shows = NextPath();
-            RenderRankedSlide(
-                shows,
+            switch (key.ToLowerInvariant())
+            {
+                case WrappedCardKeys.Intro:
+                case WrappedCardKeys.Overview:
+                case WrappedCardKeys.Outro:
+                    result.Add(key.ToLowerInvariant());
+                    break;
+                case WrappedCardKeys.TopShows:
+                    if (stats.TopShows.Count > 0) result.Add(WrappedCardKeys.TopShows);
+                    break;
+                case WrappedCardKeys.TopMovies:
+                    if (stats.TopMovies.Count > 0) result.Add(WrappedCardKeys.TopMovies);
+                    break;
+                case WrappedCardKeys.TopGenres:
+                    if (stats.TopGenres.Count > 0) result.Add(WrappedCardKeys.TopGenres);
+                    break;
+                case WrappedCardKeys.Habits:
+                    if (!string.IsNullOrWhiteSpace(stats.FavoriteDevice) || !string.IsNullOrWhiteSpace(stats.MostActiveMonth))
+                    {
+                        result.Add(WrappedCardKeys.Habits);
+                    }
+
+                    break;
+            }
+        }
+
+        if (result.Count == 0)
+        {
+            result.Add(WrappedCardKeys.Intro);
+        }
+
+        return result;
+    }
+
+    private List<string> RenderSelectedSlides(
+        UserWrappedStats stats,
+        string slidesDir,
+        IReadOnlyList<string> enabledCards,
+        WrappedThemeSettings theme)
+    {
+        var keys = GetEffectiveSlideKeys(stats, enabledCards);
+        var paths = new List<string>(keys.Count);
+        for (int i = 0; i < keys.Count; i++)
+        {
+            var path = System.IO.Path.Combine(slidesDir, $"slide_{i + 1:D2}_{keys[i]}.png");
+            using var img = RenderSingleSlideImage(stats, keys[i], theme);
+            img.SaveAsPng(path);
+            paths.Add(path);
+        }
+
+        return paths;
+    }
+
+    private Image<Rgba32> RenderSingleSlideImage(UserWrappedStats stats, string slideKey, WrappedThemeSettings theme)
+    {
+        return slideKey.ToLowerInvariant() switch
+        {
+            WrappedCardKeys.Intro => RenderIntroSlide(stats, theme),
+            WrappedCardKeys.Overview => RenderOverviewSlide(stats, theme),
+            WrappedCardKeys.TopShows => RenderRankedSlide(
                 $"YOUR TOP SHOWS OF {stats.Year}",
                 "The series you couldn't stop watching",
                 stats.TopShows,
                 item => $"{item.Count} ep{(item.Count == 1 ? "" : "s")}  •  {UserWrappedStats.FormatDuration(item.WatchTimeMs)}",
                 Color.ParseHex("#0F172A"),
                 Color.ParseHex("#311042"),
-                Color.ParseHex("#A855F7"));
-            paths.Add(shows);
-        }
-
-        // Slide 4: Top Movies
-        if (stats.TopMovies.Count > 0)
-        {
-            var movies = NextPath();
-            RenderRankedSlide(
-                movies,
+                Color.ParseHex("#A855F7"),
+                theme),
+            WrappedCardKeys.TopMovies => RenderRankedSlide(
                 $"YOUR TOP MOVIES OF {stats.Year}",
                 "Feature films that defined your year",
                 stats.TopMovies,
                 item => $"{item.Count} play{(item.Count == 1 ? "" : "s")}  •  {UserWrappedStats.FormatDuration(item.WatchTimeMs)}",
                 Color.ParseHex("#0D1B2A"),
                 Color.ParseHex("#1B3A4B"),
-                Color.ParseHex("#06B6D4"));
-            paths.Add(movies);
-        }
-
-        // Slide 5: Top Genres
-        if (stats.TopGenres.Count > 0)
-        {
-            var genres = NextPath();
-            RenderRankedSlide(
-                genres,
+                Color.ParseHex("#06B6D4"),
+                theme),
+            WrappedCardKeys.TopGenres => RenderRankedSlide(
                 "YOUR TOP GENRES",
                 "The moods you kept coming back to",
                 stats.TopGenres,
                 item => $"{item.Count} play{(item.Count == 1 ? "" : "s")}",
                 Color.ParseHex("#1A1025"),
                 Color.ParseHex("#4A154B"),
-                Color.ParseHex("#EC4899"));
-            paths.Add(genres);
+                Color.ParseHex("#EC4899"),
+                theme),
+            WrappedCardKeys.Habits => RenderHabitsSlide(stats, theme),
+            WrappedCardKeys.Outro => RenderOutroSlide(stats, theme),
+            _ => RenderEmptySlide(stats, theme)
+        };
+    }
+
+    private (FontFamily Regular, FontFamily Bold) ResolveFonts(WrappedThemeSettings theme)
+    {
+        if (!string.IsNullOrWhiteSpace(theme.FontFamily) && _fontPairs.TryGetValue(theme.FontFamily.Trim(), out var pair))
+        {
+            return pair;
         }
 
-        // Slide 6: Viewing Habits
-        if (!string.IsNullOrWhiteSpace(stats.FavoriteDevice) || !string.IsNullOrWhiteSpace(stats.MostActiveMonth))
+        return _fontPairs["Roboto"];
+    }
+
+    private static Color ParseColorOrDefault(string? hex, Color fallback)
+    {
+        if (!string.IsNullOrWhiteSpace(hex) && Color.TryParseHex(hex.Trim(), out var parsed))
         {
-            var habits = NextPath();
-            RenderHabitsSlide(habits, stats);
-            paths.Add(habits);
+            return parsed;
         }
 
-        // Slide 7: Outro
-        var outro = NextPath();
-        RenderOutroSlide(outro, stats);
-        paths.Add(outro);
-
-        return paths;
+        return fallback;
     }
 
-    private void RenderIntroSlide(string outputPath, UserWrappedStats stats)
+    private static Image<Rgba32> CreateSlideBackground(
+        int width,
+        int height,
+        WrappedThemeSettings theme,
+        Color defaultStart,
+        Color defaultEnd,
+        Color defaultAccent,
+        out Color resolvedAccent)
     {
-        using var img = CreateGradientBackground(SlideWidth, SlideHeight, Color.ParseHex("#0B0F1A"), Color.ParseHex("#3B0764"));
-        DrawAccentCircles(img, Color.ParseHex("#A855F7"), Color.ParseHex("#38BDF8"));
+        var style = (theme.BackgroundStyle ?? "per_slide").Trim().ToLowerInvariant();
+        var userAccent = ParseColorOrDefault(theme.AccentColor, defaultAccent);
+
+        Image<Rgba32> img;
+        if (style == "solid")
+        {
+            var bg = ParseColorOrDefault(theme.BackgroundColorStart, defaultStart);
+            img = new Image<Rgba32>(width, height, bg.ToPixel<Rgba32>());
+            resolvedAccent = userAccent;
+        }
+        else if (style == "gradient")
+        {
+            var c1 = ParseColorOrDefault(theme.BackgroundColorStart, defaultStart);
+            var c2 = ParseColorOrDefault(theme.BackgroundColorEnd, defaultEnd);
+            img = CreateGradientBackground(width, height, c1, c2);
+            resolvedAccent = userAccent;
+        }
+        else
+        {
+            img = CreateGradientBackground(width, height, defaultStart, defaultEnd);
+            resolvedAccent = defaultAccent;
+        }
+
+        if (theme.ShowAccentGlow)
+        {
+            DrawAccentCircles(img, resolvedAccent, Color.ParseHex("#38BDF8"));
+        }
+
+        return img;
+    }
+
+    private Image<Rgba32> RenderIntroSlide(UserWrappedStats stats, WrappedThemeSettings theme)
+    {
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#E2E8F0"));
+        var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#3B0764"), defaultAccent, out var accent);
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, "JELLYFIN WRAPPED", _boldFamily.CreateFont(36), Color.ParseHex("#C084FC"), SlideHeight * 0.28f);
-            DrawCenteredText(ctx, stats.Year.ToString(CultureInfo.InvariantCulture), _boldFamily.CreateFont(210), Color.White, SlideHeight * 0.45f);
-            DrawCenteredText(ctx, $"Hey {stats.Username}, ready to relive your year?", _regularFamily.CreateFont(48), Color.ParseHex("#E2E8F0"), SlideHeight * 0.68f);
-            DrawCenteredText(ctx, "Powered by Tracearr", _regularFamily.CreateFont(28), Color.ParseHex("#94A3B8"), SlideHeight * 0.88f);
+            DrawCenteredText(ctx, "JELLYFIN WRAPPED", bold.CreateFont(36), accent, SlideHeight * 0.28f);
+            DrawCenteredText(ctx, stats.Year.ToString(CultureInfo.InvariantCulture), bold.CreateFont(210), textColor, SlideHeight * 0.45f);
+            DrawCenteredText(ctx, $"Hey {stats.Username}, ready to relive your year?", regular.CreateFont(48), subColor, SlideHeight * 0.68f);
+            DrawCenteredText(ctx, "Powered by Tracearr", regular.CreateFont(28), subColor, SlideHeight * 0.88f);
         });
 
-        img.SaveAsPng(outputPath);
+        return img;
     }
 
-    private void RenderEmptySlide(string outputPath, UserWrappedStats stats)
+    private Image<Rgba32> RenderEmptySlide(UserWrappedStats stats, WrappedThemeSettings theme)
     {
-        using var img = CreateGradientBackground(SlideWidth, SlideHeight, Color.ParseHex("#0F172A"), Color.ParseHex("#1E293B"));
-        img.Mutate(ctx =>
-        {
-            DrawCenteredText(ctx, $"No {stats.Year} watch history found yet", _boldFamily.CreateFont(64), Color.White, SlideHeight * 0.42f);
-            DrawCenteredText(ctx, "Start watching on Jellyfin and check back soon!", _regularFamily.CreateFont(38), Color.ParseHex("#94A3B8"), SlideHeight * 0.55f);
-        });
-        img.SaveAsPng(outputPath);
-    }
-
-    private void RenderOverviewSlide(string outputPath, UserWrappedStats stats)
-    {
-        using var img = CreateGradientBackground(SlideWidth, SlideHeight, Color.ParseHex("#091526"), Color.ParseHex("#134E4A"));
-        DrawAccentCircles(img, Color.ParseHex("#2DD4BF"), Color.ParseHex("#3B82F6"));
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#94A3B8"));
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0F172A"), Color.ParseHex("#1E293B"), Color.ParseHex("#A855F7"), out _);
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, "TOTAL TIME WATCHED", _boldFamily.CreateFont(34), Color.ParseHex("#5EEAD4"), 150);
-            DrawCenteredText(ctx, $"{stats.TotalHours:N1} HOURS", _boldFamily.CreateFont(148), Color.White, 310);
-            DrawCenteredText(ctx, UserWrappedStats.FormatDuration(stats.TotalWatchTimeMs), _regularFamily.CreateFont(42), Color.ParseHex("#CBD5E1"), 440);
-
-            // 3 Stat Cards
-            DrawStatCard(ctx, 180, 560, 480, 320, stats.TotalPlays.ToString("N0", CultureInfo.InvariantCulture), "TOTAL PLAYS", Color.ParseHex("#2DD4BF"));
-            DrawStatCard(ctx, 720, 560, 480, 320, stats.MoviesWatched.ToString("N0", CultureInfo.InvariantCulture), $"MOVIES ({stats.UniqueMovies} unique)", Color.ParseHex("#38BDF8"));
-            DrawStatCard(ctx, 1260, 560, 480, 320, stats.EpisodesWatched.ToString("N0", CultureInfo.InvariantCulture), $"EPISODES ({stats.UniqueShows} shows)", Color.ParseHex("#A855F7"));
+            DrawCenteredText(ctx, $"No {stats.Year} watch history found yet", bold.CreateFont(64), textColor, SlideHeight * 0.42f);
+            DrawCenteredText(ctx, "Start watching on Jellyfin and check back soon!", regular.CreateFont(38), subColor, SlideHeight * 0.55f);
         });
-
-        img.SaveAsPng(outputPath);
+        return img;
     }
 
-    private void RenderRankedSlide(
-        string outputPath,
+    private Image<Rgba32> RenderOverviewSlide(UserWrappedStats stats, WrappedThemeSettings theme)
+    {
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#091526"), Color.ParseHex("#134E4A"), Color.ParseHex("#2DD4BF"), out var accent);
+
+        var isPerSlide = string.Equals(theme.BackgroundStyle, "per_slide", StringComparison.OrdinalIgnoreCase);
+        var card1Accent = isPerSlide ? Color.ParseHex("#2DD4BF") : accent;
+        var card2Accent = isPerSlide ? Color.ParseHex("#38BDF8") : accent;
+        var card3Accent = isPerSlide ? Color.ParseHex("#A855F7") : accent;
+
+        img.Mutate(ctx =>
+        {
+            DrawCenteredText(ctx, "TOTAL TIME WATCHED", bold.CreateFont(34), accent, 150);
+            DrawCenteredText(ctx, $"{stats.TotalHours:N1} HOURS", bold.CreateFont(148), textColor, 310);
+            DrawCenteredText(ctx, UserWrappedStats.FormatDuration(stats.TotalWatchTimeMs), regular.CreateFont(42), subColor, 440);
+
+            DrawStatCard(ctx, bold, regular, 180, 560, 480, 320, stats.TotalPlays.ToString("N0", CultureInfo.InvariantCulture), "TOTAL PLAYS", card1Accent, textColor, subColor);
+            DrawStatCard(ctx, bold, regular, 720, 560, 480, 320, stats.MoviesWatched.ToString("N0", CultureInfo.InvariantCulture), $"MOVIES ({stats.UniqueMovies} unique)", card2Accent, textColor, subColor);
+            DrawStatCard(ctx, bold, regular, 1260, 560, 480, 320, stats.EpisodesWatched.ToString("N0", CultureInfo.InvariantCulture), $"EPISODES ({stats.UniqueShows} shows)", card3Accent, textColor, subColor);
+        });
+
+        return img;
+    }
+
+    private Image<Rgba32> RenderRankedSlide(
         string title,
         string subtitle,
         List<RankedStatItem> items,
         Func<RankedStatItem, string> metricFormatter,
         Color bgStart,
         Color bgEnd,
-        Color accent)
+        Color defaultAccent,
+        WrappedThemeSettings theme)
     {
-        using var img = CreateGradientBackground(SlideWidth, SlideHeight, bgStart, bgEnd);
-        DrawAccentCircles(img, accent, Color.ParseHex("#38BDF8"));
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, bgStart, bgEnd, defaultAccent, out var accent);
 
-        var maxMetric = Math.Max(1L, items.Max(x => x.WatchTimeMs > 0 ? x.WatchTimeMs : x.Count));
+        var maxMetric = items.Count > 0 ? Math.Max(1L, items.Max(x => x.WatchTimeMs > 0 ? x.WatchTimeMs : x.Count)) : 1L;
 
         img.Mutate(ctx =>
         {
-            ctx.DrawText(title, _boldFamily.CreateFont(58), Color.White, new PointF(140, 100));
-            ctx.DrawText(subtitle, _regularFamily.CreateFont(32), Color.ParseHex("#CBD5E1"), new PointF(140, 175));
+            ctx.DrawText(title, bold.CreateFont(58), textColor, new PointF(140, 100));
+            ctx.DrawText(subtitle, regular.CreateFont(32), subColor, new PointF(140, 175));
+
+            if (items.Count == 0)
+            {
+                DrawCenteredText(ctx, "No items recorded for this category yet.", regular.CreateFont(42), subColor, SlideHeight * 0.52f);
+                return;
+            }
 
             float y = 280;
             for (int i = 0; i < items.Count && i < 5; i++)
@@ -377,29 +564,21 @@ public class WrappedVideoGenerator
                 var metricVal = item.WatchTimeMs > 0 ? item.WatchTimeMs : item.Count;
                 var ratio = Math.Clamp((float)metricVal / maxMetric, 0.12f, 1.0f);
 
-                // Card background
-                var cardRect = new RectangularPolygon(140, y, 1640, 125);
-                ctx.Fill(Color.FromRgba(15, 23, 42, 175), cardRect);
+                ctx.Fill(Color.FromRgba(15, 23, 42, 175), new RectangularPolygon(140, y, 1640, 125));
+                ctx.Fill(accent, new RectangularPolygon(140, y, 100, 125));
 
-                // Rank badge
-                var rankRect = new RectangularPolygon(140, y, 100, 125);
-                ctx.Fill(accent, rankRect);
-                var rankText = $"#{i + 1}";
-                var rankOpts = new RichTextOptions(_boldFamily.CreateFont(44))
+                var rankOpts = new RichTextOptions(bold.CreateFont(44))
                 {
                     Origin = new PointF(190, y + 62),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 };
-                ctx.DrawText(rankOpts, rankText, Color.White);
+                ctx.DrawText(rankOpts, $"#{i + 1}", Color.White);
 
-                // Title & metric
-                var displayName = Truncate(item.Name, 54);
-                ctx.DrawText(displayName, _boldFamily.CreateFont(38), Color.White, new PointF(270, y + 20));
-                ctx.DrawText(metricFormatter(item), _regularFamily.CreateFont(26), Color.ParseHex("#CBD5E1"), new PointF(270, y + 72));
+                ctx.DrawText(Truncate(item.Name, 54), bold.CreateFont(38), textColor, new PointF(270, y + 20));
+                ctx.DrawText(metricFormatter(item), regular.CreateFont(26), subColor, new PointF(270, y + 72));
 
-                // Progress bar at bottom of card
-                var barMaxWidth = 1480f;
+                const float barMaxWidth = 1480f;
                 ctx.Fill(Color.FromRgba(255, 255, 255, 28), new RectangularPolygon(270, y + 109, barMaxWidth, 8));
                 ctx.Fill(accent, new RectangularPolygon(270, y + 109, barMaxWidth * ratio, 8));
 
@@ -407,144 +586,180 @@ public class WrappedVideoGenerator
             }
         });
 
-        img.SaveAsPng(outputPath);
+        return img;
     }
 
-    private void RenderHabitsSlide(string outputPath, UserWrappedStats stats)
+    private Image<Rgba32> RenderHabitsSlide(UserWrappedStats stats, WrappedThemeSettings theme)
     {
-        using var img = CreateGradientBackground(SlideWidth, SlideHeight, Color.ParseHex("#1E1B4B"), Color.ParseHex("#312E81"));
-        DrawAccentCircles(img, Color.ParseHex("#F472B6"), Color.ParseHex("#FBBF24"));
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1E1B4B"), Color.ParseHex("#312E81"), Color.ParseHex("#F472B6"), out var accent);
+
+        var isPerSlide = string.Equals(theme.BackgroundStyle, "per_slide", StringComparison.OrdinalIgnoreCase);
 
         img.Mutate(ctx =>
         {
-            ctx.DrawText("HOW YOU WATCHED", _boldFamily.CreateFont(58), Color.White, new PointF(140, 100));
-            ctx.DrawText($"Your {stats.Year} streaming habits", _regularFamily.CreateFont(32), Color.ParseHex("#CBD5E1"), new PointF(140, 175));
+            ctx.DrawText("HOW YOU WATCHED", bold.CreateFont(58), textColor, new PointF(140, 100));
+            ctx.DrawText($"Your {stats.Year} streaming habits", regular.CreateFont(32), subColor, new PointF(140, 175));
 
             DrawHighlightBox(
-                ctx, 140, 290, 780, 300,
+                ctx, bold, regular, 140, 290, 780, 300,
                 "FAVORITE CLIENT",
                 Truncate(stats.FavoriteDevice ?? "Jellyfin", 24),
                 stats.FavoriteDevicePlays > 0 ? $"{stats.FavoriteDevicePlays:N0} plays" : string.Empty,
-                Color.ParseHex("#38BDF8"));
+                isPerSlide ? Color.ParseHex("#38BDF8") : accent, textColor, subColor);
 
             DrawHighlightBox(
-                ctx, 990, 290, 780, 300,
+                ctx, bold, regular, 990, 290, 780, 300,
                 "BUSIEST MONTH",
                 stats.MostActiveMonth ?? "—",
                 stats.MostActiveMonthMs > 0 ? UserWrappedStats.FormatDuration(stats.MostActiveMonthMs) : string.Empty,
-                Color.ParseHex("#A855F7"));
+                isPerSlide ? Color.ParseHex("#A855F7") : accent, textColor, subColor);
 
             DrawHighlightBox(
-                ctx, 140, 640, 780, 300,
+                ctx, bold, regular, 140, 640, 780, 300,
                 "FAVORITE DAY",
                 stats.FavoriteDayOfWeek ?? "—",
                 "Your prime watch day",
-                Color.ParseHex("#F472B6"));
+                isPerSlide ? Color.ParseHex("#F472B6") : accent, textColor, subColor);
 
             DrawHighlightBox(
-                ctx, 990, 640, 780, 300,
+                ctx, bold, regular, 990, 640, 780, 300,
                 "BIGGEST BINGE DAY",
                 stats.LongestBingeDate ?? "—",
                 stats.LongestBingeMs > 0 ? UserWrappedStats.FormatDuration(stats.LongestBingeMs) : string.Empty,
-                Color.ParseHex("#FBBF24"));
+                isPerSlide ? Color.ParseHex("#FBBF24") : accent, textColor, subColor);
         });
 
-        img.SaveAsPng(outputPath);
+        return img;
     }
 
-    private void RenderOutroSlide(string outputPath, UserWrappedStats stats)
+    private Image<Rgba32> RenderOutroSlide(UserWrappedStats stats, WrappedThemeSettings theme)
     {
-        using var img = CreateGradientBackground(SlideWidth, SlideHeight, Color.ParseHex("#0B0F1A"), Color.ParseHex("#1E1B4B"));
-        DrawAccentCircles(img, Color.ParseHex("#2DD4BF"), Color.ParseHex("#A855F7"));
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#E2E8F0"));
+        var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#1E1B4B"), defaultAccent, out var accent);
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, $"THAT'S A WRAP ON {stats.Year}!", _boldFamily.CreateFont(78), Color.White, 280);
+            DrawCenteredText(ctx, $"THAT'S A WRAP ON {stats.Year}!", bold.CreateFont(78), textColor, 280);
             DrawCenteredText(
                 ctx,
                 $"{stats.TotalHours:N1} hours  •  {stats.MoviesWatched} movies  •  {stats.EpisodesWatched} episodes",
-                _regularFamily.CreateFont(44),
-                Color.ParseHex("#C084FC"),
+                regular.CreateFont(44),
+                accent,
                 430);
 
             if (stats.TopShows.Count > 0)
             {
-                DrawCenteredText(ctx, $"#1 Show: {Truncate(stats.TopShows[0].Name, 45)}", _boldFamily.CreateFont(38), Color.ParseHex("#E2E8F0"), 560);
+                DrawCenteredText(ctx, $"#1 Show: {Truncate(stats.TopShows[0].Name, 45)}", bold.CreateFont(38), subColor, 560);
             }
 
             if (stats.TopMovies.Count > 0)
             {
-                DrawCenteredText(ctx, $"#1 Movie: {Truncate(stats.TopMovies[0].Name, 45)}", _boldFamily.CreateFont(38), Color.ParseHex("#E2E8F0"), 630);
+                DrawCenteredText(ctx, $"#1 Movie: {Truncate(stats.TopMovies[0].Name, 45)}", bold.CreateFont(38), subColor, 630);
             }
 
-            DrawCenteredText(ctx, $"See you in {stats.Year + 1}, {stats.Username}!", _boldFamily.CreateFont(50), Color.ParseHex("#5EEAD4"), 810);
+            DrawCenteredText(ctx, $"See you in {stats.Year + 1}, {stats.Username}!", bold.CreateFont(50), accent, 810);
         });
 
-        img.SaveAsPng(outputPath);
+        return img;
     }
 
-    private void RenderPosterImage(string outputPath, int year, string? username, UserWrappedStats? stats)
+    private void RenderPosterImage(string outputPath, int year, string? username, UserWrappedStats? stats, WrappedThemeSettings theme)
     {
         const int w = 1000;
         const int h = 1500;
-        using var img = CreateGradientBackground(w, h, Color.ParseHex("#0F172A"), Color.ParseHex("#4C1D95"));
-        DrawAccentCircles(img, Color.ParseHex("#A855F7"), Color.ParseHex("#06B6D4"));
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
+        var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
+
+        using var img = CreateSlideBackground(w, h, theme, Color.ParseHex("#0F172A"), Color.ParseHex("#4C1D95"), defaultAccent, out var accent);
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, "JELLYFIN", _boldFamily.CreateFont(54), Color.ParseHex("#C084FC"), 260, w);
-            DrawCenteredText(ctx, "WRAPPED", _boldFamily.CreateFont(112), Color.White, 370, w);
-            DrawCenteredText(ctx, year.ToString(CultureInfo.InvariantCulture), _boldFamily.CreateFont(220), Color.ParseHex("#5EEAD4"), 610, w);
+            DrawCenteredText(ctx, "JELLYFIN", bold.CreateFont(54), accent, 260, w);
+            DrawCenteredText(ctx, "WRAPPED", bold.CreateFont(112), textColor, 370, w);
+            DrawCenteredText(ctx, year.ToString(CultureInfo.InvariantCulture), bold.CreateFont(220), accent, 610, w);
 
             if (!string.IsNullOrWhiteSpace(username))
             {
-                DrawCenteredText(ctx, Truncate(username.ToUpperInvariant(), 18), _boldFamily.CreateFont(52), Color.White, 910, w);
+                DrawCenteredText(ctx, Truncate(username.ToUpperInvariant(), 18), bold.CreateFont(52), textColor, 910, w);
             }
 
             if (stats is not null && stats.TotalPlays > 0)
             {
-                DrawCenteredText(ctx, $"{stats.TotalHours:N1} HOURS WATCHED", _boldFamily.CreateFont(40), Color.ParseHex("#E2E8F0"), 1040, w);
-                DrawCenteredText(ctx, $"{stats.TotalPlays:N0} PLAYS", _regularFamily.CreateFont(34), Color.ParseHex("#CBD5E1"), 1110, w);
+                DrawCenteredText(ctx, $"{stats.TotalHours:N1} HOURS WATCHED", bold.CreateFont(40), textColor, 1040, w);
+                DrawCenteredText(ctx, $"{stats.TotalPlays:N0} PLAYS", regular.CreateFont(34), subColor, 1110, w);
             }
 
-            DrawCenteredText(ctx, "Powered by Tracearr", _regularFamily.CreateFont(28), Color.ParseHex("#94A3B8"), 1380, w);
+            DrawCenteredText(ctx, "Powered by Tracearr", regular.CreateFont(28), subColor, 1380, w);
         });
 
         img.SaveAsPng(outputPath);
     }
 
-    private void DrawStatCard(IImageProcessingContext ctx, float x, float y, float w, float h, string value, string label, Color accent)
+    private static void DrawStatCard(
+        IImageProcessingContext ctx,
+        FontFamily bold,
+        FontFamily regular,
+        float x,
+        float y,
+        float w,
+        float h,
+        string value,
+        string label,
+        Color accent,
+        Color textColor,
+        Color subColor)
     {
         ctx.Fill(Color.FromRgba(15, 23, 42, 185), new RectangularPolygon(x, y, w, h));
         ctx.Fill(accent, new RectangularPolygon(x, y, w, 10));
 
-        var valOpts = new RichTextOptions(_boldFamily.CreateFont(84))
+        var valOpts = new RichTextOptions(bold.CreateFont(84))
         {
             Origin = new PointF(x + (w / 2f), y + (h * 0.44f)),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        ctx.DrawText(valOpts, value, Color.White);
+        ctx.DrawText(valOpts, value, textColor);
 
-        var lblOpts = new RichTextOptions(_regularFamily.CreateFont(28))
+        var lblOpts = new RichTextOptions(regular.CreateFont(28))
         {
             Origin = new PointF(x + (w / 2f), y + (h * 0.76f)),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        ctx.DrawText(lblOpts, label, Color.ParseHex("#CBD5E1"));
+        ctx.DrawText(lblOpts, label, subColor);
     }
 
-    private void DrawHighlightBox(IImageProcessingContext ctx, float x, float y, float w, float h, string kicker, string mainText, string subText, Color accent)
+    private static void DrawHighlightBox(
+        IImageProcessingContext ctx,
+        FontFamily bold,
+        FontFamily regular,
+        float x,
+        float y,
+        float w,
+        float h,
+        string kicker,
+        string mainText,
+        string subText,
+        Color accent,
+        Color textColor,
+        Color subColor)
     {
         ctx.Fill(Color.FromRgba(15, 23, 42, 185), new RectangularPolygon(x, y, w, h));
         ctx.Fill(accent, new RectangularPolygon(x, y, 12, h));
 
-        ctx.DrawText(kicker, _boldFamily.CreateFont(28), accent, new PointF(x + 48, y + 42));
-        ctx.DrawText(mainText, _boldFamily.CreateFont(54), Color.White, new PointF(x + 48, y + 115));
+        ctx.DrawText(kicker, bold.CreateFont(28), accent, new PointF(x + 48, y + 42));
+        ctx.DrawText(mainText, bold.CreateFont(54), textColor, new PointF(x + 48, y + 115));
         if (!string.IsNullOrWhiteSpace(subText))
         {
-            ctx.DrawText(subText, _regularFamily.CreateFont(30), Color.ParseHex("#CBD5E1"), new PointF(x + 48, y + 205));
+            ctx.DrawText(subText, regular.CreateFont(30), subColor, new PointF(x + 48, y + 205));
         }
     }
 
@@ -605,7 +820,6 @@ public class WrappedVideoGenerator
             File.Delete(tempOutput);
         }
 
-        // Build FFmpeg concat demuxer file for reliable cross-platform encoding
         var concatPath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(slidePaths[0])!, "concat.txt");
         var sb = new StringBuilder();
         foreach (var slide in slidePaths)
@@ -615,7 +829,6 @@ public class WrappedVideoGenerator
             sb.AppendLine($"duration {slideDurationSeconds}");
         }
 
-        // Repeat last frame per FFmpeg concat demuxer spec
         var lastEscaped = slidePaths[^1].Replace("\\", "/").Replace("'", "'\\''");
         sb.AppendLine($"file '{lastEscaped}'");
         await File.WriteAllTextAsync(concatPath, sb.ToString(), cancellationToken).ConfigureAwait(false);
@@ -651,17 +864,23 @@ public class WrappedVideoGenerator
         File.Move(tempOutput, outputMp4Path, overwrite: true);
     }
 
-    private static FontFamily LoadEmbeddedFont(FontCollection fonts, string fileName)
+    private static FontFamily LoadEmbeddedFont(FontCollection fonts, string fileName) =>
+        TryLoadEmbeddedFont(fonts, fileName)
+        ?? throw new InvalidOperationException($"Embedded font resource '{fileName}' not found.");
+
+    private static FontFamily? TryLoadEmbeddedFont(FontCollection fonts, string fileName)
     {
         var assembly = Assembly.GetExecutingAssembly();
         var resourceName = assembly.GetManifestResourceNames()
-            .FirstOrDefault(n => n.EndsWith(fileName, StringComparison.OrdinalIgnoreCase))
-            ?? throw new InvalidOperationException($"Embedded font resource '{fileName}' not found.");
+            .FirstOrDefault(n => n.EndsWith(fileName, StringComparison.OrdinalIgnoreCase));
 
-        using var stream = assembly.GetManifestResourceStream(resourceName)
-            ?? throw new InvalidOperationException($"Failed to open font resource '{resourceName}'.");
+        if (resourceName is null)
+        {
+            return null;
+        }
 
-        return fonts.Add(stream);
+        using var stream = assembly.GetManifestResourceStream(resourceName);
+        return stream is null ? null : fonts.Add(stream);
     }
 
     private static string Truncate(string input, int maxLen) =>
