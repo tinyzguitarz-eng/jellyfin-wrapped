@@ -1,57 +1,51 @@
-# Jellyfin Wrapped (Beta)
+<p align="center">
+  <img src="assets/logo.jpg" alt="Jellyfin Wrapped Logo" width="180" />
+</p>
 
-A native **Jellyfin 12.x** plugin that generates personalized per-user **Jellyfin Wrapped** videos powered by **Tracearr** and surfaces them via a native **Jellyfin Channel (`IChannel`)**—so they appear automatically in **Moonfin**, Apple TV, Android TV, mobile apps, and Jellyfin Web.
+# Jellyfin Wrapped
 
-## Features (v0.1.0-beta.1)
+A native **Jellyfin 12.x** plugin that generates Apple Music Replay-inspired personalized per-user **Jellyfin Wrapped** videos powered by **Tracearr**, delivered through a native **Jellyfin Channel (`IChannel`)**—so it works seamlessly across **Moonfin**, Apple TV, Android TV, mobile apps, and Jellyfin Web.
 
-- **Native Jellyfin Channel (`IChannel` + `IHasCacheKey`)**: Every user sees their own personalized Wrapped video in the **Jellyfin Wrapped** channel—no web-UI hacks required, works in Moonfin and native TV/mobile clients.
-- **Tracearr Public API v2 Integration**: Pulls yearly watch history and user stats directly from your Tracearr server (`/api/v2/public/users`, `/api/v2/public/history`, `/api/v2/public/users/{id}/stats`) using Bearer token auth (`trr_pub_...`).
-- **Normal Yearly Stats Included**:
-  - Total watch time (hours & days/hours) and total plays
-  - Movies watched (total & unique) and episodes watched (total & unique shows)
-  - Top 5 TV Shows, Top 5 Movies, Top 5 Genres
-  - Favorite Client/Device (e.g. Moonfin), Busiest Month, Favorite Day of Week, and Biggest Binge Day
-- **1080p MP4 Video Renderer**: Renders stylized gradient stat slides with embedded Roboto fonts (zero system-font dependencies) and encodes a direct-play H.264/AAC MP4 using Jellyfin's built-in FFmpeg.
-- **Admin Dashboard Controls**: Test your Tracearr connection and regenerate all users' Wrapped videos on demand, plus a daily Scheduled Task.
+## Features (v1.0.0)
+
+- **Native Per-User Jellyfin Channel (`IChannel`):** Every user sees only their own personalized Wrapped video in **Moonfin** and Jellyfin—with automatic channel access granting, per-user tag isolation, and **Keep in Latest Row** auto-reset so it stays pinned on Home screens until you hide it.
+- **Tracearr Public API v2 Integration:** Pulls yearly watch history, server watch-time rankings, and monthly play counts directly from Tracearr (`/api/v2/public/*`).
+- **Apple Music Replay-Style Animated 1080p MP4s:**
+  - Frosted-glass rounded cards with staggered entrance animations, animated counters, and bar fills
+  - Continuous living background motion throughout the entire video (no freeze during slide holds)
+  - Smooth slide/crossfade transitions and fade-in/out — direct-play H.264/AAC MP4
+- **Rich Stat Cards:**
+  - **Intro / Title Card**
+  - **Watch Time & Plays** with **Server Watch-Time Rank** badge (`RANK #1 OF 5 ON THE SERVER`)
+  - **Top 5 TV Shows** & **Top 5 Movies**
+  - **Top Genres** animated clockwise **Pie Chart** with color-coded percentage legend
+  - **Viewing Habits** with an animated **12-Month Plays Line Graph**, Busiest Month, Favorite Day, and Biggest Binge Day
+  - **Outro Recap**
+- **Slide Studio GUI & Custom Themes:**
+  - Live 16:9 PNG slide previewer using real cached user stats
+  - Per-user card selection (choose which cards to include per user)
+  - **4 Bundled Fonts:** `Roboto`, `Poppins`, `DM Serif Display`, `Space Mono`
+  - **4 Animated Artistic Backdrops + Artistic Mix:** *Liquid Aurora Silk*, *Velvet Cinema Bokeh*, *Bioluminescent Ocean*, and *Cosmic Nebula* with continuous Ken Burns motion
+  - **10 Built-in Themes** + **Save / Save As** named custom themes
+- **Generate, Stage & Send Controls:** Select specific users to generate for, keep videos hidden as Drafts, then **Send Now**, **Hide / Unsend**, **Reset Watched Status**, or **Schedule** a future send date/time.
 
 ## Installation (Jellyfin 12.x)
 
-### Option 1: Jellyfin Plugin Repository (Recommended)
-
 1. Open **Jellyfin Dashboard → Plugins → Repositories**.
 2. Click **+** and add:
-   - **Repository Name**: `Jellyfin Wrapped`
-   - **Repository URL**:
+   - **Repository Name:** `Jellyfin Wrapped`
+   - **Repository URL:**
      ```
      https://raw.githubusercontent.com/tinyzguitarz-eng/jellyfin-wrapped/main/manifest.json
      ```
-3. Go to **Catalog**, find **Jellyfin Wrapped**, click **Install** (`0.1.0.0`), and restart Jellyfin.
-
-### Option 2: Manual Install
-
-1. Download `jellyfin-wrapped_0.1.0.0-beta.1.zip` from the [Releases](https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases) page.
-2. Extract the contents into your Jellyfin server's `plugins/Jellyfin Wrapped/` folder.
-3. Restart Jellyfin.
+3. Go to **Catalog**, install **Jellyfin Wrapped (`1.0.0.0`)**, and restart Jellyfin.
 
 ## Configuration
 
-1. In **Tracearr**, go to **Settings → Public API** and create an API key (`trr_pub_...`).
+1. In **Tracearr → Settings → Public API**, generate a Public API key (`trr_pub_...`).
 2. In **Jellyfin Dashboard → Plugins → Jellyfin Wrapped**:
-   - Enter your **Tracearr Base URL** (e.g. `http://tracearr:3000`)
-   - Paste your **Tracearr Public API Key**
-   - Click **Test Tracearr Connection** to verify connectivity
-   - Click **Save**
-   - Click **Generate All Wrapped Videos Now** (or run the *Generate Jellyfin Wrapped Videos* scheduled task)
-3. Open **Moonfin** or **Jellyfin** and navigate to the **Jellyfin Wrapped** channel!
-
-## Requirements
-
-- **Jellyfin Server 12.x** (.NET 10)
-- **Tracearr** with Public API v2 enabled
-
-## Building from Source
-
-```bash
-dotnet build Jellyfin.Plugin.Wrapped/Jellyfin.Plugin.Wrapped.csproj -c Release
-dotnet test Jellyfin.Plugin.Wrapped.Tests/Jellyfin.Plugin.Wrapped.Tests.csproj -c Release
-```
+   - Enter your **Tracearr Base URL** and **Public API Key**, then click **Test Tracearr Connection** and **Save Settings**.
+   - Customize fonts, themes, artistic backgrounds, and per-user cards in **Slide Studio**.
+   - Select users and click **Generate Wrapped for Selected Users**.
+   - Click **Send Now to Selected Users** (or set a **Scheduled Send Date & Time**).
+3. Open **Moonfin** or **Jellyfin** and enjoy your personalized Wrapped!

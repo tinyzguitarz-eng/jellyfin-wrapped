@@ -189,6 +189,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public List<UserCardSelection> UserCards { get; set; } = [];
 
     /// <summary>
+    /// Gets or sets whether to automatically reset a user's Wrapped video back to Unplayed (0:00)
+    /// after playback stops so it stays visible on Jellyfin &amp; Moonfin's Latest row.
+    /// </summary>
+    public bool KeepInLatestRow { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets a version stamp incremented when Wrapped videos or visibility change to bust Jellyfin's channel cache.
     /// </summary>
     public string DataVersion { get; set; } = "1";

@@ -336,5 +336,14 @@ public class WrappedStatsServiceTests
                 }
             }
         }
+
+        // Verify all 5 artistic animated background modes render cleanly
+        foreach (var artStyle in new[] { "art_mix", "art_aurora", "art_cinema", "art_ocean", "art_nebula" })
+        {
+            var artTheme = new WrappedThemeSettings { FontFamily = "Poppins", BackgroundStyle = artStyle };
+            var png = generator.RenderSlidePreviewPng(stats, WrappedCardKeys.Overview, artTheme, 640, 1.0f);
+            Assert.True(png.Length > 2000, $"Expected non-empty PNG for {artStyle}");
+            Assert.Equal(0x89, png[0]);
+        }
     }
 }

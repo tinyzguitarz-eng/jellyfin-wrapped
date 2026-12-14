@@ -49,6 +49,26 @@ public class WrappedVideoGenerator
 
     private readonly Dictionary<string, (FontFamily Regular, FontFamily Bold)> _fontPairs;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _userLocks = new();
+    private readonly ConcurrentDictionary<string, Image<Rgba32>> _backdropCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Dictionary<string, string> ArtisticBackdropFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["art_aurora"] = "bg_liquid_aurora.jpg",
+        ["art_cinema"] = "bg_cinema_bokeh.jpg",
+        ["art_ocean"] = "bg_bioluminescent_ocean.jpg",
+        ["art_nebula"] = "bg_cosmic_nebula.jpg"
+    };
+
+    private static readonly Dictionary<string, (string ArtKey, string AccentHex)> ArtisticMixBySlide = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [WrappedCardKeys.Intro] = ("art_aurora", "#C084FC"),
+        [WrappedCardKeys.Overview] = ("art_ocean", "#2DD4BF"),
+        [WrappedCardKeys.TopShows] = ("art_nebula", "#A855F7"),
+        [WrappedCardKeys.TopMovies] = ("art_cinema", "#F59E0B"),
+        [WrappedCardKeys.TopGenres] = ("art_aurora", "#EC4899"),
+        [WrappedCardKeys.Habits] = ("art_ocean", "#38BDF8"),
+        [WrappedCardKeys.Outro] = ("art_nebula", "#C084FC")
+    };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -758,7 +778,7 @@ public class WrappedVideoGenerator
         ctx.Draw(Color.FromRgba(255, 255, 255, (byte)(44 * alpha)), 2f, path);
     }
 
-    private static Image<Rgba32> CreateSlideBackground(
+    private Image<Rgba32> CreateSlideBackground(
         int width,
         int height,
         WrappedThemeSettings theme,
@@ -766,10 +786,42 @@ public class WrappedVideoGenerator
         Color defaultEnd,
         Color defaultAccent,
         double timeSec,
-        out Color resolvedAccent)
+        out Color resolvedAccent,
+        string slideKey = WrappedCardKeys.Intro)
     {
         var style = (theme.BackgroundStyle ?? "per_slide").Trim().ToLowerInvariant();
         var userAccent = ParseColorOrDefault(theme.AccentColor, defaultAccent);
+
+        // Artistic image-backed backgrounds with continuous Ken Burns slow pan + breathing zoom
+        if (style == "art_mix" || ArtisticBackdropFiles.ContainsKey(style))
+        {
+            string artKey = style;
+            Color artAccent = userAccent;
+            if (style == "art_mix")
+            {
+                if (ArtisticMixBySlide.TryGetValue(slideKey, out var mix))
+                {
+                    artKey = mix.ArtKey;
+                    artAccent = Color.ParseHex(mix.AccentHex);
+                }
+                else
+                {
+                    artKey = "art_aurora";
+                }
+            }
+
+            var artImg = CreateArtisticAnimatedBackground(artKey, width, height, timeSec);
+            if (artImg is not null)
+            {
+                resolvedAccent = artAccent;
+                if (theme.ShowAccentGlow)
+                {
+                    DrawAmbientAuras(artImg, resolvedAccent, Color.ParseHex("#38BDF8"), timeSec);
+                }
+
+                return artImg;
+            }
+        }
 
         Image<Rgba32> img;
         if (style == "solid")
@@ -798,11 +850,93 @@ public class WrappedVideoGenerator
         }
         else
         {
-            // Even with accent glow off, keep a very subtle tonal drift so the video never looks frozen
             DrawSubtleAmbientWave(img, resolvedAccent, timeSec);
         }
 
         return img;
+    }
+
+    private Image<Rgba32>? CreateArtisticAnimatedBackground(string artKey, int targetWidth, int targetHeight, double timeSec)
+    {
+        var master = GetOrLoadBackdrop(artKey);
+        if (master is null)
+        {
+            return null;
+        }
+
+        // Smooth continuous Ken Burns figure-8 drift + subtle breathing zoom inside the oversized master
+        float t = (float)timeSec;
+        float zoom = 1.05f + (MathF.Sin(t * 0.45f) * 0.035f); // 1.015x .. 1.085x
+
+        double targetAspect = targetWidth / (double)targetHeight;
+        double masterAspect = master.Width / (double)master.Height;
+
+        int maxCropW;
+        int maxCropH;
+        if (masterAspect > targetAspect)
+        {
+            maxCropH = master.Height;
+            maxCropW = (int)Math.Round(maxCropH * targetAspect);
+        }
+        else
+        {
+            maxCropW = master.Width;
+            maxCropH = (int)Math.Round(maxCropW / targetAspect);
+        }
+
+        int cropW = Math.Clamp((int)Math.Round(maxCropW / zoom), 64, master.Width);
+        int cropH = Math.Clamp((int)Math.Round(maxCropH / zoom), 64, master.Height);
+
+        int slackX = Math.Max(0, master.Width - cropW);
+        int slackY = Math.Max(0, master.Height - cropH);
+
+        float panX = 0.5f + (MathF.Sin(t * 0.42f) * 0.45f);
+        float panY = 0.5f + (MathF.Cos(t * 0.34f) * 0.45f);
+
+        int cropX = Math.Clamp((int)Math.Round(slackX * panX), 0, slackX);
+        int cropY = Math.Clamp((int)Math.Round(slackY * panY), 0, slackY);
+
+        var cropRect = new Rectangle(cropX, cropY, cropW, cropH);
+        var frame = master.Clone(ctx => ctx.Crop(cropRect).Resize(targetWidth, targetHeight));
+        return frame;
+    }
+
+    private Image<Rgba32>? GetOrLoadBackdrop(string artKey)
+    {
+        if (!ArtisticBackdropFiles.TryGetValue(artKey, out var fileName))
+        {
+            return null;
+        }
+
+        return _backdropCache.GetOrAdd(artKey, _ =>
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            var resName = assembly.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith(fileName, StringComparison.OrdinalIgnoreCase));
+
+            if (resName is null)
+            {
+                return new Image<Rgba32>(2160, 1215, Color.ParseHex("#0B0F1A").ToPixel<Rgba32>());
+            }
+
+            using var stream = assembly.GetManifestResourceStream(resName);
+            if (stream is null)
+            {
+                return new Image<Rgba32>(2160, 1215, Color.ParseHex("#0B0F1A").ToPixel<Rgba32>());
+            }
+
+            var loaded = Image.Load<Rgba32>(stream);
+            if (loaded.Width != 2160 || loaded.Height != 1215)
+            {
+                loaded.Mutate(ctx => ctx.Resize(new ResizeOptions
+                {
+                    Size = new Size(2160, 1215),
+                    Mode = ResizeMode.Crop
+                }));
+            }
+
+            return loaded;
+        });
     }
 
     private static Color ShiftColorBrightness(Color color, float factor)
@@ -891,7 +1025,7 @@ public class WrappedVideoGenerator
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#091526"), Color.ParseHex("#134E4A"), Color.ParseHex("#2DD4BF"), timeSec, out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#091526"), Color.ParseHex("#134E4A"), Color.ParseHex("#2DD4BF"), timeSec, out var accent, WrappedCardKeys.Overview);
 
         var isPerSlide = string.Equals(theme.BackgroundStyle, "per_slide", StringComparison.OrdinalIgnoreCase);
         var card1Accent = isPerSlide ? Color.ParseHex("#2DD4BF") : accent;
@@ -949,7 +1083,8 @@ public class WrappedVideoGenerator
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, bgStart, bgEnd, defaultAccent, timeSec, out var accent);
+        var slideKeyForBg = title.Contains("MOVIE", StringComparison.OrdinalIgnoreCase) ? WrappedCardKeys.TopMovies : WrappedCardKeys.TopShows;
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, bgStart, bgEnd, defaultAccent, timeSec, out var accent, slideKeyForBg);
 
         var maxMetric = items.Count > 0 ? Math.Max(1L, items.Max(x => x.WatchTimeMs > 0 ? x.WatchTimeMs : x.Count)) : 1L;
         var pHeader = Stagger(p, 0.00f, 0.35f);
@@ -1020,7 +1155,7 @@ public class WrappedVideoGenerator
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1A1025"), Color.ParseHex("#4A154B"), Color.ParseHex("#EC4899"), timeSec, out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1A1025"), Color.ParseHex("#4A154B"), Color.ParseHex("#EC4899"), timeSec, out var accent, WrappedCardKeys.TopGenres);
 
         var sliceColors = new[]
         {
@@ -1139,7 +1274,7 @@ public class WrappedVideoGenerator
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1E1B4B"), Color.ParseHex("#312E81"), Color.ParseHex("#F472B6"), timeSec, out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1E1B4B"), Color.ParseHex("#312E81"), Color.ParseHex("#F472B6"), timeSec, out var accent, WrappedCardKeys.Habits);
 
         var isPerSlide = string.Equals(theme.BackgroundStyle, "per_slide", StringComparison.OrdinalIgnoreCase);
         var pHeader = Stagger(p, 0.00f, 0.35f);
@@ -1298,7 +1433,7 @@ public class WrappedVideoGenerator
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#E2E8F0"));
         var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#1E1B4B"), defaultAccent, timeSec, out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#1E1B4B"), defaultAccent, timeSec, out var accent, WrappedCardKeys.Outro);
 
         var pTitle = Stagger(p, 0.00f, 0.45f);
         var pCard = Stagger(p, 0.20f, 0.55f);

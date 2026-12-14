@@ -20,5 +20,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<WrappedVideoGenerator>();
         serviceCollection.AddSingleton<WrappedAccessService>();
         serviceCollection.AddSingleton<IChannel, WrappedChannel>();
+        serviceCollection.AddHostedService<WrappedPlaybackMonitor>();
     }
 }

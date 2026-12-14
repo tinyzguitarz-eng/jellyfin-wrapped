@@ -1,7 +1,7 @@
 ---
 name: "Jellyfin Wrapped"
 guid: "7f4c8b12-9a3d-4e61-b8f5-2d1c9e40a6b3"
-version: "0.5.0.0"
+version: "1.0.0.0"
 targetAbi: "12.0.0.0"
 framework: "net10.0"
 overview: "Personalized per-user Jellyfin Wrapped videos powered by Tracearr, delivered as a native Jellyfin Channel."

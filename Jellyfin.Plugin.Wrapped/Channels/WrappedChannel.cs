@@ -165,6 +165,24 @@ public class WrappedChannel : IChannel, IHasCacheKey, ISupportsLatestMedia
     /// <inheritdoc />
     public Task<DynamicImageResponse> GetChannelImage(ImageType type, CancellationToken cancellationToken)
     {
+        var assembly = typeof(WrappedChannel).Assembly;
+        var logoResource = assembly.GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith("logo.jpg", StringComparison.OrdinalIgnoreCase));
+
+        if (logoResource is not null)
+        {
+            var stream = assembly.GetManifestResourceStream(logoResource);
+            if (stream is not null)
+            {
+                return Task.FromResult(new DynamicImageResponse
+                {
+                    Format = ImageFormat.Jpg,
+                    HasImage = true,
+                    Stream = stream
+                });
+            }
+        }
+
         var bannerPath = _videoGenerator.EnsureChannelBanner();
         return Task.FromResult(new DynamicImageResponse
         {

@@ -559,6 +559,13 @@ public class WrappedController : ControllerBase
                 .SyncUserAccessAndPrivacyAsync(sentIds, config.ChannelName, refreshChannel: true, cancellationToken)
                 .ConfigureAwait(false);
 
+            if (config.KeepInLatestRow && sentIds.Count > 0)
+            {
+                await _accessService
+                    .ResetWatchedStatusForUsersAsync(sentIds, config.ChannelName, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             var msg = $"Sent Wrapped to {sentCount} user(s) — channel refreshed and ready to play in Jellyfin & Moonfin.";
             if (missingCount > 0)
             {
@@ -596,6 +603,46 @@ public class WrappedController : ControllerBase
         }
 
         return BadRequest(new { success = false, message = "Unknown action. Expected 'send', 'unsend', or 'schedule'." });
+    }
+
+    /// <summary>
+    /// Resets the watched status (marks Unplayed at 0:00) for selected users so their Wrapped
+    /// immediately reappears on Moonfin and Jellyfin's Latest row.
+    /// </summary>
+    [HttpPost("ResetWatched")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult> ResetWatched(
+        [FromBody] UserSelectionRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var config = Plugin.Instance?.Configuration;
+        if (config is null)
+        {
+            return BadRequest(new { success = false, message = "Plugin configuration is unavailable." });
+        }
+
+        var targetIds = (request?.UserIds ?? config.SelectedUserIds)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(PluginConfiguration.NormalizeUserId)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (targetIds.Count == 0)
+        {
+            return BadRequest(new { success = false, message = "Select at least one user first." });
+        }
+
+        var count = await _accessService
+            .ResetWatchedStatusForUsersAsync(targetIds, config.ChannelName, cancellationToken)
+            .ConfigureAwait(false);
+
+        return Ok(new
+        {
+            success = true,
+            resetCount = count,
+            message = $"Reset watched status to Unplayed for {count} Wrapped item(s) — they will now appear on the Latest row again."
+        });
     }
 
     /// <summary>

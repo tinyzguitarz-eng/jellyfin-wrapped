@@ -2,34 +2,35 @@
   {
     "guid": "7f4c8b12-9a3d-4e61-b8f5-2d1c9e40a6b3",
     "name": "Jellyfin Wrapped",
-    "description": "Generates personalized per-user Jellyfin Wrapped videos powered by Tracearr and surfaces them as a native Jellyfin Channel (works in Moonfin, TV apps, mobile, and web).",
+    "description": "Generates Apple Music Replay-inspired personalized per-user Jellyfin Wrapped videos powered by Tracearr and surfaces them as a native Jellyfin Channel (works in Moonfin, TV apps, mobile, and web).",
     "overview": "Personalized per-user Jellyfin Wrapped videos powered by Tracearr.",
     "owner": "tinyzguitarz-eng",
     "category": "General",
+    "imageUrl": "https://raw.githubusercontent.com/tinyzguitarz-eng/jellyfin-wrapped/main/assets/logo.jpg",
     "versions": [
       {
+        "version": "1.0.0.0",
+        "changelog": "v1.0.0 Production Release: Official plugin logo, 4 continuously animated artistic backdrops + 5 new themes (including Artistic Replay Mix), Keep in Latest Row auto-reset watched status + Reset button, Watch Time Server Rank, animated Genres Pie Chart, and Monthly Plays Line Graph.",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v1.0.0/jellyfin-wrapped_1.0.0.0.zip",
+        "checksum": "e5864e0726e2d98de075711da23fd938",
+        "timestamp": "2026-12-14T13:50:46Z"
+      },
+      {
         "version": "0.5.0.0",
-        "changelog": "v0.5.0-beta.1: Add Server Watch-Time Rank badge to Watch Time card, convert Top Genres into an animated pie chart with percentage legend, and replace Favorite Client on Viewing Habits with an animated 12-month Plays Line Graph.",
+        "changelog": "v0.5.0-beta.1: Server Watch-Time Rank badge, animated Genres Pie Chart, and Monthly Plays Line Graph.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.5.0-beta.1/jellyfin-wrapped_0.5.0.0-beta.1.zip",
-        "checksum": "131287fdf97d614c5bec2cbd2ce06428",
-        "timestamp": "2026-12-14T13:22:32Z"
+        "checksum": "f4c694b41c7f19f8484c599853b6132c",
+        "timestamp": "2026-12-14T13:22:28Z"
       },
       {
         "version": "0.4.2.0",
-        "changelog": "v0.4.2-beta.1: Continuous living background motion throughout the entire video across all background modes.",
+        "changelog": "v0.4.2-beta.1: Continuous living background motion throughout the entire video.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.4.2-beta.1/jellyfin-wrapped_0.4.2.0-beta.1.zip",
         "checksum": "a0be2c1c2f7c1f9c2d5e8a3b4c5d6e7f",
         "timestamp": "2026-12-14T13:02:56Z"
-      },
-      {
-        "version": "0.3.1.0",
-        "changelog": "v0.3.1-beta.1: Fix dark-mode dropdown text readability and add Save / Save As named custom themes.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.1-beta.1/jellyfin-wrapped_0.3.1.0-beta.1.zip",
-        "checksum": "6f7e04d727ec56b9606f89f74cf57ff5",
-        "timestamp": "2026-12-12T19:30:10Z"
       }
     ]
   }

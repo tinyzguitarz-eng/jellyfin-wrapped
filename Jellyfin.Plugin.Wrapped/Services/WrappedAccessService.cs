@@ -4,15 +4,15 @@ using MediaBrowser.Controller.Channels;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Channels;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Wrapped.Services;
 
 /// <summary>
-/// Manages per-user channel access (PreferenceKind.EnabledChannels) and per-user Wrapped item
-/// visibility isolation (PreferenceKind.BlockedTags with a dedicated "jfwrapped" prefix)
-/// so multiple users can watch their own Wrapped simultaneously without clobbering each other's
-/// items in Jellyfin's shared Channel folder.
+/// Manages per-user channel access (PreferenceKind.EnabledChannels), per-user Wrapped item
+/// visibility isolation (PreferenceKind.BlockedTags), and watched-status resets so Wrapped
+/// stays pinned on Moonfin and Jellyfin's Latest row.
 /// </summary>
 public class WrappedAccessService
 {
@@ -20,15 +20,21 @@ public class WrappedAccessService
 
     private readonly IUserManager _userManager;
     private readonly IChannelManager _channelManager;
+    private readonly ILibraryManager _libraryManager;
+    private readonly IUserDataManager _userDataManager;
     private readonly ILogger<WrappedAccessService> _logger;
 
     public WrappedAccessService(
         IUserManager userManager,
         IChannelManager channelManager,
+        ILibraryManager libraryManager,
+        IUserDataManager userDataManager,
         ILogger<WrappedAccessService> logger)
     {
         _userManager = userManager;
         _channelManager = channelManager;
+        _libraryManager = libraryManager;
+        _userDataManager = userDataManager;
         _logger = logger;
     }
 
@@ -160,5 +166,68 @@ public class WrappedAccessService
                 _logger.LogWarning(ex, "Channel refresh after Wrapped sync encountered an error");
             }
         }
+    }
+
+    /// <summary>
+    /// Marks each specified user's Wrapped item as Unplayed (0:00) so it immediately reappears
+    /// on Moonfin and Jellyfin's Latest row.
+    /// </summary>
+    public async Task<int> ResetWatchedStatusForUsersAsync(
+        IEnumerable<string> userIds,
+        string channelName,
+        CancellationToken cancellationToken)
+    {
+        int resetCount = 0;
+        try
+        {
+            var channels = await _channelManager.GetChannelsAsync(new ChannelQuery()).ConfigureAwait(false);
+            var wrappedChannel = channels.Items.FirstOrDefault(c =>
+                string.Equals(c.Name, channelName, StringComparison.OrdinalIgnoreCase));
+
+            if (wrappedChannel is null)
+            {
+                return 0;
+            }
+
+            foreach (var rawId in userIds)
+            {
+                if (!Guid.TryParse(rawId, out var userGuid))
+                {
+                    continue;
+                }
+
+                var user = _userManager.GetUserById(userGuid);
+                if (user is null)
+                {
+                    continue;
+                }
+
+                var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+                {
+                    ParentId = wrappedChannel.Id
+                });
+
+                foreach (var item in items)
+                {
+                    var data = _userDataManager.GetUserData(user, item);
+                    if (data is null)
+                    {
+                        continue;
+                    }
+
+                    data.Played = false;
+                    data.PlaybackPositionTicks = 0;
+                    data.LastPlayedDate = null;
+                    _userDataManager.SaveUserData(user, item, data, UserDataSaveReason.UpdateUserData, cancellationToken);
+                    resetCount++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to reset watched status for Wrapped items");
+        }
+
+        return resetCount;
     }
 }

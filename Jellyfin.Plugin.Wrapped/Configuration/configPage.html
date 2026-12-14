@@ -52,7 +52,7 @@
             <div class="content-primary">
                 <form id="JellyfinWrappedConfigForm">
                     <div class="sectionTitleContainer flex align-items-center">
-                        <h2 class="sectionTitle">Jellyfin Wrapped (Beta)</h2>
+                        <h2 class="sectionTitle">Jellyfin Wrapped</h2>
                     </div>
                     <p style="opacity: 0.85; margin-bottom: 1.5em;">
                         Generates personalized per-user Wrapped videos using your Tracearr watch history and publishes them as a native Jellyfin Channel (works in Moonfin, TV apps, mobile, and web).
@@ -94,6 +94,13 @@
                             <input id="SlideDurationSeconds" name="SlideDurationSeconds" type="number" is="emby-input" min="2" max="15" />
                             <div class="fieldDescription">2–15 seconds per slide (default: 5).</div>
                         </div>
+                    </div>
+
+                    <div style="margin: 0.75em 0 1em 0;">
+                        <label style="display: inline-flex; align-items: center; gap: 0.55em; cursor: pointer;">
+                            <input type="checkbox" id="KeepInLatestRow" checked style="width: 18px; height: 18px;" />
+                            <span>Keep Wrapped in Latest row (auto-reset watched status to Unplayed after playback stops)</span>
+                        </label>
                     </div>
 
                     <div style="display: flex; gap: 1em; flex-wrap: wrap; margin: 1em 0 2em 0;">
@@ -162,6 +169,11 @@
                             <div class="jw-panel">
                                 <div style="font-weight: 600; margin-bottom: 0.25em;">Built-in Themes</div>
                                 <div class="jw-presets" id="BuiltInPresetsBar">
+                                    <button type="button" class="jw-preset-btn" data-preset="art_mix">Artistic Replay Mix</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="art_aurora">Liquid Aurora</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="art_cinema">Velvet Cinema</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="art_ocean">Bioluminescent</button>
+                                    <button type="button" class="jw-preset-btn" data-preset="art_nebula">Cosmic Nebula</button>
                                     <button type="button" class="jw-preset-btn" data-preset="classic">Classic Multi-Color</button>
                                     <button type="button" class="jw-preset-btn" data-preset="midnight">Midnight Purple</button>
                                     <button type="button" class="jw-preset-btn" data-preset="cyber">Cyber Teal</button>
@@ -187,6 +199,11 @@
                                     <div class="jw-color-field">
                                         <label for="ThemeBackgroundStyle">Slide Background</label>
                                         <select id="ThemeBackgroundStyle" class="jw-select">
+                                            <option value="art_mix">Artistic Mix (Cycles All 4 Backdrops)</option>
+                                            <option value="art_aurora">Artistic: Liquid Aurora Silk</option>
+                                            <option value="art_cinema">Artistic: Velvet Cinema Bokeh</option>
+                                            <option value="art_ocean">Artistic: Bioluminescent Ocean</option>
+                                            <option value="art_nebula">Artistic: Cosmic Nebula</option>
                                             <option value="per_slide">Curated Per-Slide Palettes</option>
                                             <option value="gradient">Custom Gradient</option>
                                             <option value="solid">Solid Color</option>
@@ -297,6 +314,9 @@
                         <button is="emby-button" type="button" id="BtnUnsend" class="raised">
                             <span>Hide / Unsend for Selected Users</span>
                         </button>
+                        <button is="emby-button" type="button" id="BtnResetWatched" class="raised">
+                            <span>Reset Watched Status (Re-pin to Latest)</span>
+                        </button>
                     </div>
 
                     <div class="inputContainer" style="max-width: 420px;">
@@ -357,11 +377,16 @@
                 let previewDebounce = null;
 
                 const presets = {
-                    classic: { FontFamily: 'Roboto', BackgroundStyle: 'per_slide', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#3B0764', AccentColor: '#A855F7', TextColor: '#FFFFFF', SecondaryTextColor: '#CBD5E1', ShowAccentGlow: true },
-                    midnight: { FontFamily: 'Poppins', BackgroundStyle: 'gradient', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#3B0764', AccentColor: '#A855F7', TextColor: '#FFFFFF', SecondaryTextColor: '#E2E8F0', ShowAccentGlow: true },
-                    cyber: { FontFamily: 'SpaceMono', BackgroundStyle: 'gradient', BackgroundColorStart: '#041C2C', BackgroundColorEnd: '#0F4C5C', AccentColor: '#2DD4BF', TextColor: '#F8FAFC', SecondaryTextColor: '#94A3B8', ShowAccentGlow: true },
-                    cinema: { FontFamily: 'DMSerifDisplay', BackgroundStyle: 'gradient', BackgroundColorStart: '#12100E', BackgroundColorEnd: '#2B2118', AccentColor: '#F59E0B', TextColor: '#FFFBEB', SecondaryTextColor: '#D6D3D1', ShowAccentGlow: true },
-                    sunset: { FontFamily: 'Poppins', BackgroundStyle: 'gradient', BackgroundColorStart: '#1A0B2E', BackgroundColorEnd: '#5B1038', AccentColor: '#EC4899', TextColor: '#FFFFFF', SecondaryTextColor: '#FBCFE8', ShowAccentGlow: true }
+                    art_mix: { FontFamily: 'Poppins', BackgroundStyle: 'art_mix', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#3B0764', AccentColor: '#A855F7', TextColor: '#FFFFFF', SecondaryTextColor: '#E2E8F0', ShowAccentGlow: false, AnimationStyle: 'replay', TransitionStyle: 'auto' },
+                    art_aurora: { FontFamily: 'Poppins', BackgroundStyle: 'art_aurora', BackgroundColorStart: '#0A0D18', BackgroundColorEnd: '#3B0764', AccentColor: '#C084FC', TextColor: '#FFFFFF', SecondaryTextColor: '#E2E8F0', ShowAccentGlow: false, AnimationStyle: 'replay', TransitionStyle: 'auto' },
+                    art_cinema: { FontFamily: 'DMSerifDisplay', BackgroundStyle: 'art_cinema', BackgroundColorStart: '#12100E', BackgroundColorEnd: '#2B2118', AccentColor: '#F59E0B', TextColor: '#FFFBEB', SecondaryTextColor: '#E7E5E4', ShowAccentGlow: false, AnimationStyle: 'replay', TransitionStyle: 'fade' },
+                    art_ocean: { FontFamily: 'SpaceMono', BackgroundStyle: 'art_ocean', BackgroundColorStart: '#041C2C', BackgroundColorEnd: '#0F4C5C', AccentColor: '#2DD4BF', TextColor: '#F8FAFC', SecondaryTextColor: '#CBD5E1', ShowAccentGlow: false, AnimationStyle: 'replay', TransitionStyle: 'smoothleft' },
+                    art_nebula: { FontFamily: 'Poppins', BackgroundStyle: 'art_nebula', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#4A154B', AccentColor: '#EC4899', TextColor: '#FFFFFF', SecondaryTextColor: '#FBCFE8', ShowAccentGlow: false, AnimationStyle: 'replay', TransitionStyle: 'smoothup' },
+                    classic: { FontFamily: 'Roboto', BackgroundStyle: 'per_slide', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#3B0764', AccentColor: '#A855F7', TextColor: '#FFFFFF', SecondaryTextColor: '#CBD5E1', ShowAccentGlow: true, AnimationStyle: 'replay', TransitionStyle: 'auto' },
+                    midnight: { FontFamily: 'Poppins', BackgroundStyle: 'gradient', BackgroundColorStart: '#0B0F1A', BackgroundColorEnd: '#3B0764', AccentColor: '#A855F7', TextColor: '#FFFFFF', SecondaryTextColor: '#E2E8F0', ShowAccentGlow: true, AnimationStyle: 'replay', TransitionStyle: 'auto' },
+                    cyber: { FontFamily: 'SpaceMono', BackgroundStyle: 'gradient', BackgroundColorStart: '#041C2C', BackgroundColorEnd: '#0F4C5C', AccentColor: '#2DD4BF', TextColor: '#F8FAFC', SecondaryTextColor: '#94A3B8', ShowAccentGlow: true, AnimationStyle: 'replay', TransitionStyle: 'smoothleft' },
+                    cinema: { FontFamily: 'DMSerifDisplay', BackgroundStyle: 'gradient', BackgroundColorStart: '#12100E', BackgroundColorEnd: '#2B2118', AccentColor: '#F59E0B', TextColor: '#FFFBEB', SecondaryTextColor: '#D6D3D1', ShowAccentGlow: true, AnimationStyle: 'replay', TransitionStyle: 'fade' },
+                    sunset: { FontFamily: 'Poppins', BackgroundStyle: 'gradient', BackgroundColorStart: '#1A0B2E', BackgroundColorEnd: '#5B1038', AccentColor: '#EC4899', TextColor: '#FFFFFF', SecondaryTextColor: '#FBCFE8', ShowAccentGlow: true, AnimationStyle: 'replay', TransitionStyle: 'smoothup' }
                 };
 
                 function showStatus(text) {
@@ -651,6 +676,7 @@
                         document.querySelector('#WrappedYear').value = config.WrappedYear ?? 0;
                         document.querySelector('#ChannelName').value = config.ChannelName || 'Jellyfin Wrapped';
                         document.querySelector('#SlideDurationSeconds').value = config.SlideDurationSeconds || 5;
+                        document.querySelector('#KeepInLatestRow').checked = config.KeepInLatestRow !== false;
                         return loadUsers();
                     }).finally(function () {
                         Dashboard.hideLoadingMsg();
@@ -822,6 +848,7 @@
                         config.WrappedYear = parseInt(document.querySelector('#WrappedYear').value, 10) || 0;
                         config.ChannelName = document.querySelector('#ChannelName').value.trim() || 'Jellyfin Wrapped';
                         config.SlideDurationSeconds = parseInt(document.querySelector('#SlideDurationSeconds').value, 10) || 5;
+                        config.KeepInLatestRow = !!document.querySelector('#KeepInLatestRow').checked;
                         config.SelectedUserIds = getCheckedUserIds();
                         config.Theme = getThemeFromForm();
                         config.ActiveThemeId = activeThemeId;
@@ -909,6 +936,23 @@
                     const userIds = getCheckedUserIds();
                     if (userIds.length === 0) { showStatus('Please select at least one user to hide.'); return; }
                     callPublish({ Action: 'unsend', UserIds: userIds }, 'Hiding Wrapped for selected user(s)...');
+                });
+
+                document.querySelector('#BtnResetWatched').addEventListener('click', function () {
+                    const userIds = getCheckedUserIds();
+                    if (userIds.length === 0) { showStatus('Please select at least one user to reset.'); return; }
+                    showStatus('Resetting watched status for selected user(s)...');
+                    ApiClient.ajax({
+                        type: 'POST',
+                        url: ApiClient.getUrl('JellyfinWrapped/ResetWatched'),
+                        contentType: 'application/json',
+                        data: JSON.stringify({ UserIds: userIds }),
+                        dataType: 'json'
+                    }).then(function (res) {
+                        showStatus(res.message || JSON.stringify(res, null, 2));
+                    }).catch(function (err) {
+                        showStatus('Reset failed: ' + (err.statusText || err));
+                    });
                 });
 
                 document.querySelector('#BtnSaveSchedule').addEventListener('click', function () {
