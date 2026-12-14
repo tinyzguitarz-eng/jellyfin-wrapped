@@ -207,25 +207,42 @@ public class WrappedStatsService
             stats.FavoriteDevicePlays = topDevice.Count;
         }
 
-        // Most Active Month
-        var topMonth = history
-            .Where(h => h.StartedAt.HasValue)
-            .GroupBy(h => h.StartedAt!.Value.Month)
-            .Select(g => new
-            {
-                Month = g.Key,
-                Ms = g.Sum(x => Math.Max(0, x.DurationMs ?? 0)),
-                Plays = g.Count()
-            })
-            .OrderByDescending(x => x.Ms)
-            .ThenByDescending(x => x.Plays)
-            .FirstOrDefault();
-
-        if (topMonth is not null)
+        // Monthly Plays (Jan=0 .. Dec=11) & Most Active Month
+        var monthlyPlays = new int[12];
+        var monthlyMs = new long[12];
+        foreach (var h in history)
         {
-            stats.MostActiveMonth = CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(topMonth.Month);
-            stats.MostActiveMonthMs = topMonth.Ms;
+            if (h.StartedAt.HasValue)
+            {
+                int mIdx = Math.Clamp(h.StartedAt.Value.Month - 1, 0, 11);
+                monthlyPlays[mIdx]++;
+                monthlyMs[mIdx] += Math.Max(0, h.DurationMs ?? 0);
+            }
         }
+
+        stats.MonthlyPlays = monthlyPlays;
+
+        int bestMonthIdx = -1;
+        long bestMonthMs = -1;
+        int bestMonthPlays = -1;
+        for (int m = 0; m < 12; m++)
+        {
+            if (monthlyPlays[m] > 0 && (monthlyMs[m] > bestMonthMs || (monthlyMs[m] == bestMonthMs && monthlyPlays[m] > bestMonthPlays)))
+            {
+                bestMonthIdx = m;
+                bestMonthMs = monthlyMs[m];
+                bestMonthPlays = monthlyPlays[m];
+            }
+        }
+
+        if (bestMonthIdx >= 0)
+        {
+            stats.MostActiveMonth = CultureInfo.InvariantCulture.DateTimeFormat.GetMonthName(bestMonthIdx + 1);
+            stats.MostActiveMonthMs = bestMonthMs;
+        }
+
+        // Compute this user's watch-time rank among all users on the server for the year
+        await PopulateServerRankAsync(stats, tracearrUsers, year, cancellationToken).ConfigureAwait(false);
 
         // Favorite Day of Week
         var topDow = history
@@ -258,6 +275,52 @@ public class WrappedStatsService
         }
 
         return stats;
+    }
+
+    private async Task PopulateServerRankAsync(
+        UserWrappedStats stats,
+        IReadOnlyList<TracearrUser> tracearrUsers,
+        int year,
+        CancellationToken cancellationToken)
+    {
+        var config = Plugin.Instance?.Configuration;
+        if (config is null || tracearrUsers.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var totals = new List<(string TracearrId, long WatchTimeMs)>(tracearrUsers.Count);
+            foreach (var u in tracearrUsers)
+            {
+                if (string.Equals(u.Id, stats.TracearrUserId, StringComparison.OrdinalIgnoreCase))
+                {
+                    totals.Add((u.Id, stats.TotalWatchTimeMs));
+                    continue;
+                }
+
+                var otherHistory = await _tracearrClient.GetUserHistoryForYearAsync(
+                    config.TracearrUrl,
+                    config.TracearrApiKey,
+                    u.Id,
+                    year,
+                    config.TracearrServerId,
+                    cancellationToken).ConfigureAwait(false);
+
+                long ms = otherHistory.Sum(h => Math.Max(0, h.DurationMs ?? 0));
+                totals.Add((u.Id, ms));
+            }
+
+            var ordered = totals.OrderByDescending(x => x.WatchTimeMs).ToList();
+            stats.TotalRankedUsers = ordered.Count;
+            int idx = ordered.FindIndex(x => string.Equals(x.TracearrId, stats.TracearrUserId, StringComparison.OrdinalIgnoreCase));
+            stats.ServerWatchTimeRank = idx >= 0 ? idx + 1 : ordered.Count;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not compute server watch-time rank for {Username}", stats.Username);
+        }
     }
 
     private static string NormalizeId(string raw) => raw.Replace("-", string.Empty, StringComparison.Ordinal).Trim();

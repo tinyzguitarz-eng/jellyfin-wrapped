@@ -197,7 +197,10 @@ public class WrappedVideoGenerator
             MostActiveMonthMs = 172_800_000,
             FavoriteDayOfWeek = "Saturday",
             LongestBingeDate = "November 14, " + year,
-            LongestBingeMs = 28_800_000
+            LongestBingeMs = 28_800_000,
+            ServerWatchTimeRank = 1,
+            TotalRankedUsers = 5,
+            MonthlyPlays = [24, 31, 28, 35, 29, 41, 38, 33, 45, 52, 68, 44]
         };
     }
 
@@ -375,7 +378,7 @@ public class WrappedVideoGenerator
                     if (stats.TopGenres.Count > 0) result.Add(WrappedCardKeys.TopGenres);
                     break;
                 case WrappedCardKeys.Habits:
-                    if (!string.IsNullOrWhiteSpace(stats.FavoriteDevice) || !string.IsNullOrWhiteSpace(stats.MostActiveMonth))
+                    if ((stats.MonthlyPlays?.Any(c => c > 0) ?? false) || !string.IsNullOrWhiteSpace(stats.MostActiveMonth))
                     {
                         result.Add(WrappedCardKeys.Habits);
                     }
@@ -675,17 +678,7 @@ public class WrappedVideoGenerator
                 theme,
                 animProgress,
                 timeSec),
-            WrappedCardKeys.TopGenres => RenderRankedSlide(
-                "YOUR TOP GENRES",
-                "The moods you kept coming back to",
-                stats.TopGenres,
-                item => $"{item.Count} play{(item.Count == 1 ? "" : "s")}",
-                Color.ParseHex("#1A1025"),
-                Color.ParseHex("#4A154B"),
-                Color.ParseHex("#EC4899"),
-                theme,
-                animProgress,
-                timeSec),
+            WrappedCardKeys.TopGenres => RenderGenresPieSlide(stats, theme, animProgress, timeSec),
             WrappedCardKeys.Habits => RenderHabitsSlide(stats, theme, animProgress, timeSec),
             WrappedCardKeys.Outro => RenderOutroSlide(stats, theme, animProgress, timeSec),
             _ => RenderEmptySlide(stats, theme, animProgress, timeSec)
@@ -917,13 +910,25 @@ public class WrappedVideoGenerator
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, "TOTAL TIME WATCHED", bold.CreateFont(32), WithAlpha(accent, Math.Min(1f, pHero * 1.4f)), 140 + ((1f - pHero) * 20f));
-            DrawCenteredText(ctx, $"{displayHours:N1} HOURS", bold.CreateFont(148), WithAlpha(textColor, Math.Min(1f, pHero * 1.3f)), 300 + ((1f - pHero) * 35f));
-            DrawCenteredText(ctx, UserWrappedStats.FormatDuration((long)(stats.TotalWatchTimeMs * pHero)), regular.CreateFont(40), WithAlpha(subColor, pHero), 430);
+            DrawCenteredText(ctx, "TOTAL TIME WATCHED", bold.CreateFont(32), WithAlpha(accent, Math.Min(1f, pHero * 1.4f)), 110 + ((1f - pHero) * 20f));
+            DrawCenteredText(ctx, $"{displayHours:N1} HOURS", bold.CreateFont(144), WithAlpha(textColor, Math.Min(1f, pHero * 1.3f)), 255 + ((1f - pHero) * 35f));
+            DrawCenteredText(ctx, UserWrappedStats.FormatDuration((long)(stats.TotalWatchTimeMs * pHero)), regular.CreateFont(38), WithAlpha(subColor, pHero), 375);
 
-            DrawGlassStatCard(ctx, bold, regular, 180, 555 + ((1f - pC1) * 70f), 480, 325, displayPlays.ToString("N0", CultureInfo.InvariantCulture), "TOTAL PLAYS", card1Accent, textColor, subColor, pC1);
-            DrawGlassStatCard(ctx, bold, regular, 720, 555 + ((1f - pC2) * 70f), 480, 325, displayMovies.ToString("N0", CultureInfo.InvariantCulture), $"MOVIES ({stats.UniqueMovies} unique)", card2Accent, textColor, subColor, pC2);
-            DrawGlassStatCard(ctx, bold, regular, 1260, 555 + ((1f - pC3) * 70f), 480, 325, displayEpisodes.ToString("N0", CultureInfo.InvariantCulture), $"EPISODES ({stats.UniqueShows} shows)", card3Accent, textColor, subColor, pC3);
+            // Server watch-time rank badge
+            if (stats.ServerWatchTimeRank > 0 && stats.TotalRankedUsers > 0 && pHero > 0.05f)
+            {
+                var rankLabel = $"RANK #{stats.ServerWatchTimeRank} OF {stats.TotalRankedUsers} ON THE SERVER";
+                float pillW = 640f;
+                float pillY = 468f + ((1f - pHero) * 22f);
+                var pill = BuildRoundedRectPath((SlideWidth - pillW) / 2f, pillY - 30f, pillW, 60f, 30f);
+                ctx.Fill(WithAlpha(accent, 0.24f * pHero), pill);
+                ctx.Draw(WithAlpha(accent, 0.75f * pHero), 2f, pill);
+                DrawCenteredText(ctx, rankLabel, bold.CreateFont(28), WithAlpha(textColor, pHero), pillY);
+            }
+
+            DrawGlassStatCard(ctx, bold, regular, 180, 580 + ((1f - pC1) * 70f), 480, 315, displayPlays.ToString("N0", CultureInfo.InvariantCulture), "TOTAL PLAYS", card1Accent, textColor, subColor, pC1);
+            DrawGlassStatCard(ctx, bold, regular, 720, 580 + ((1f - pC2) * 70f), 480, 315, displayMovies.ToString("N0", CultureInfo.InvariantCulture), $"MOVIES ({stats.UniqueMovies} unique)", card2Accent, textColor, subColor, pC2);
+            DrawGlassStatCard(ctx, bold, regular, 1260, 580 + ((1f - pC3) * 70f), 480, 315, displayEpisodes.ToString("N0", CultureInfo.InvariantCulture), $"EPISODES ({stats.UniqueShows} shows)", card3Accent, textColor, subColor, pC3);
         });
 
         return img;
@@ -1010,6 +1015,125 @@ public class WrappedVideoGenerator
         return img;
     }
 
+    private Image<Rgba32> RenderGenresPieSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p, double timeSec)
+    {
+        var (regular, bold) = ResolveFonts(theme);
+        var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
+        var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1A1025"), Color.ParseHex("#4A154B"), Color.ParseHex("#EC4899"), timeSec, out var accent);
+
+        var sliceColors = new[]
+        {
+            Color.ParseHex("#EC4899"),
+            Color.ParseHex("#A855F7"),
+            Color.ParseHex("#38BDF8"),
+            Color.ParseHex("#2DD4BF"),
+            Color.ParseHex("#F59E0B"),
+            Color.ParseHex("#6366F1")
+        };
+
+        var pHeader = Stagger(p, 0.00f, 0.35f);
+        var pPie = Stagger(p, 0.08f, 0.72f);
+
+        img.Mutate(ctx =>
+        {
+            ctx.DrawText("YOUR TOP GENRES", bold.CreateFont(56), WithAlpha(textColor, pHeader), new PointF(140, 95 + ((1f - pHeader) * 24f)));
+            ctx.DrawText($"Your {stats.Year} genre breakdown", regular.CreateFont(31), WithAlpha(subColor, pHeader), new PointF(140, 170 + ((1f - pHeader) * 20f)));
+
+            var genres = stats.TopGenres.Where(g => g.Count > 0).Take(5).ToList();
+            if (genres.Count == 0)
+            {
+                DrawCenteredText(ctx, "No genre data recorded yet.", regular.CreateFont(42), subColor, SlideHeight * 0.52f);
+                return;
+            }
+
+            double totalCount = genres.Sum(g => g.Count);
+            var center = new PointF(540f, 610f);
+            float radius = 310f;
+
+            // Soft glass halo behind pie chart
+            DrawGlassCard(ctx, 160, 260, 760, 700, 32f, Math.Min(1f, pPie * 1.4f));
+
+            // Animated clockwise pie sweep (0..360 * pPie)
+            float maxSweepTotal = 360f * pPie;
+            float currentStart = -90f;
+            float sweptSoFar = 0f;
+
+            for (int i = 0; i < genres.Count; i++)
+            {
+                float fullSweep = (float)((genres[i].Count / totalCount) * 360.0);
+                float remaining = maxSweepTotal - sweptSoFar;
+                if (remaining <= 0.5f) break;
+
+                float drawSweep = Math.Min(fullSweep, remaining);
+                var sliceColor = sliceColors[i % sliceColors.Length];
+
+                if (drawSweep >= 359.5f)
+                {
+                    ctx.Fill(sliceColor, new EllipsePolygon(center, radius));
+                }
+                else
+                {
+                    var wedge = BuildPieWedgePath(center, radius, currentStart, drawSweep);
+                    ctx.Fill(sliceColor, wedge);
+                    ctx.Draw(Color.FromRgba(15, 23, 42, 210), 3f, wedge);
+                }
+
+                currentStart += fullSweep;
+                sweptSoFar += drawSweep;
+            }
+
+            // Frosted glass legend card on the right
+            DrawGlassCard(ctx, 970, 260, 810, 700, 32f, Math.Min(1f, pHeader * 1.4f));
+            ctx.DrawText("GENRE SHARE", bold.CreateFont(28), WithAlpha(accent, pHeader), new PointF(1025, 305));
+
+            float rowY = 375f;
+            for (int i = 0; i < genres.Count; i++)
+            {
+                var rowP = Stagger(p, 0.14f + (i * 0.10f), 0.45f);
+                if (rowP <= 0.01f) continue;
+
+                var g = genres[i];
+                var pct = (g.Count / totalCount) * 100.0;
+                var swatchColor = sliceColors[i % sliceColors.Length];
+                float yOff = (1f - rowP) * 24f;
+
+                var swatch = BuildRoundedRectPath(1025, rowY + yOff + 8, 34, 34, 10f);
+                ctx.Fill(WithAlpha(swatchColor, rowP), swatch);
+
+                ctx.DrawText(Truncate(g.Name, 24), bold.CreateFont(36), WithAlpha(textColor, rowP), new PointF(1082, rowY + yOff));
+                ctx.DrawText($"{g.Count:N0} plays", regular.CreateFont(24), WithAlpha(subColor, rowP), new PointF(1082, rowY + yOff + 46));
+
+                var pctOpts = new RichTextOptions(bold.CreateFont(40))
+                {
+                    Origin = new PointF(1725, rowY + yOff + 28),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                ctx.DrawText(pctOpts, $"{pct:0.#}%", WithAlpha(swatchColor, rowP));
+
+                rowY += 108f;
+            }
+        });
+
+        return img;
+    }
+
+    private static IPath BuildPieWedgePath(PointF center, float radius, float startDeg, float sweepDeg)
+    {
+        var pb = new PathBuilder();
+        double startRad = startDeg * (Math.PI / 180.0);
+        var startPt = new PointF(
+            center.X + (float)(Math.Cos(startRad) * radius),
+            center.Y + (float)(Math.Sin(startRad) * radius));
+
+        pb.MoveTo(center);
+        pb.LineTo(startPt);
+        pb.AddArc(center, radius, radius, 0f, startDeg, sweepDeg);
+        pb.CloseFigure();
+        return pb.Build();
+    }
+
     private Image<Rgba32> RenderHabitsSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p, double timeSec)
     {
         var (regular, bold) = ResolveFonts(theme);
@@ -1019,22 +1143,25 @@ public class WrappedVideoGenerator
 
         var isPerSlide = string.Equals(theme.BackgroundStyle, "per_slide", StringComparison.OrdinalIgnoreCase);
         var pHeader = Stagger(p, 0.00f, 0.35f);
-        var p1 = Stagger(p, 0.10f, 0.50f);
+        var p1 = Stagger(p, 0.10f, 0.58f);
         var p2 = Stagger(p, 0.22f, 0.50f);
         var p3 = Stagger(p, 0.34f, 0.50f);
         var p4 = Stagger(p, 0.46f, 0.50f);
+
+        var graphAccent = isPerSlide ? Color.ParseHex("#38BDF8") : accent;
 
         img.Mutate(ctx =>
         {
             ctx.DrawText("HOW YOU WATCHED", bold.CreateFont(56), WithAlpha(textColor, pHeader), new PointF(140, 95 + ((1f - pHeader) * 24f)));
             ctx.DrawText($"Your {stats.Year} streaming habits", regular.CreateFont(31), WithAlpha(subColor, pHeader), new PointF(140, 170 + ((1f - pHeader) * 20f)));
 
-            DrawGlassHighlightBox(
-                ctx, bold, regular, 140, 285 + ((1f - p1) * 55f), 785, 305,
-                "FAVORITE CLIENT",
-                Truncate(stats.FavoriteDevice ?? "Jellyfin", 24),
-                stats.FavoriteDevicePlays > 0 ? $"{stats.FavoriteDevicePlays:N0} plays" : string.Empty,
-                isPerSlide ? Color.ParseHex("#38BDF8") : accent, textColor, subColor, p1);
+            // Top-left card: Monthly Plays Line Graph (replaces Favorite Client)
+            DrawMonthlyPlaysGraphBox(
+                ctx, bold, regular,
+                140, 285 + ((1f - p1) * 55f), 785, 305,
+                $"PLAYS BY MONTH ({stats.Year})",
+                stats.MonthlyPlays,
+                graphAccent, textColor, subColor, p1);
 
             DrawGlassHighlightBox(
                 ctx, bold, regular, 985, 285 + ((1f - p2) * 55f), 785, 305,
@@ -1059,6 +1186,110 @@ public class WrappedVideoGenerator
         });
 
         return img;
+    }
+
+    private static void DrawMonthlyPlaysGraphBox(
+        IImageProcessingContext ctx,
+        FontFamily bold,
+        FontFamily regular,
+        float x,
+        float y,
+        float w,
+        float h,
+        string title,
+        int[]? monthlyPlays,
+        Color accent,
+        Color textColor,
+        Color subColor,
+        float progress)
+    {
+        if (progress <= 0.01f) return;
+        DrawGlassCard(ctx, x, y, w, h, 26f, progress);
+
+        var strip = BuildRoundedRectPath(x + 24f, y + 36f, 10f, h - 72f, 5f);
+        ctx.Fill(WithAlpha(accent, progress), strip);
+
+        ctx.DrawText(title, bold.CreateFont(24), WithAlpha(accent, progress), new PointF(x + 56, y + 28));
+
+        var data = (monthlyPlays is not null && monthlyPlays.Length == 12) ? monthlyPlays : new int[12];
+        int maxPlays = Math.Max(1, data.Max());
+
+        // Peak badge on top-right of card
+        var peakOpts = new RichTextOptions(regular.CreateFont(21))
+        {
+            Origin = new PointF(x + w - 34, y + 40),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ctx.DrawText(peakOpts, $"Peak: {data.Max():N0} plays", WithAlpha(subColor, progress));
+
+        // Plot bounds
+        float plotX = x + 64f;
+        float plotY = y + 82f;
+        float plotW = w - 102f;
+        float plotH = h - 142f;
+        float plotBottom = plotY + plotH;
+
+        // Subtle horizontal gridlines (0%, 50%, 100%)
+        for (int g = 0; g <= 2; g++)
+        {
+            float gy = plotY + (plotH * g / 2f);
+            ctx.DrawLine(Color.FromRgba(255, 255, 255, (byte)(28 * progress)), 1.5f, new PointF(plotX, gy), new PointF(plotX + plotW, gy));
+        }
+
+        // Compute 12 month coordinates
+        var points = new PointF[12];
+        for (int i = 0; i < 12; i++)
+        {
+            float px = plotX + (plotW * i / 11f);
+            float ratio = data[i] / (float)maxPlays;
+            float py = plotBottom - (plotH * ratio);
+            points[i] = new PointF(px, py);
+        }
+
+        // Animate drawing left-to-right across the 12 months
+        int visibleCount = Math.Clamp((int)Math.Ceiling(12f * progress), 2, 12);
+        var visiblePts = points[..visibleCount];
+
+        // Soft translucent area fill under the line
+        if (visiblePts.Length >= 2)
+        {
+            var areaPb = new PathBuilder();
+            areaPb.MoveTo(new PointF(visiblePts[0].X, plotBottom));
+            foreach (var pt in visiblePts)
+            {
+                areaPb.LineTo(pt);
+            }
+
+            areaPb.LineTo(new PointF(visiblePts[^1].X, plotBottom));
+            areaPb.CloseFigure();
+            ctx.Fill(WithAlpha(accent, 0.22f * progress), areaPb.Build());
+
+            // Crisp glowing line
+            ctx.DrawLine(WithAlpha(accent, progress), 4.5f, visiblePts);
+        }
+
+        // Dot markers on each month
+        for (int i = 0; i < visiblePts.Length; i++)
+        {
+            bool isPeak = data[i] == data.Max() && data[i] > 0;
+            float dotR = isPeak ? 6.5f : 4.5f;
+            ctx.Fill(WithAlpha(isPeak ? textColor : accent, progress), new EllipsePolygon(visiblePts[i], dotR));
+        }
+
+        // Month labels along X-axis (J F M A M J J A S O N D)
+        string[] labels = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+        var lblFont = regular.CreateFont(19);
+        for (int i = 0; i < 12; i++)
+        {
+            var opts = new RichTextOptions(lblFont)
+            {
+                Origin = new PointF(points[i].X, plotBottom + 24f),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ctx.DrawText(opts, labels[i], WithAlpha(subColor, progress));
+        }
     }
 
     private Image<Rgba32> RenderOutroSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p, double timeSec)

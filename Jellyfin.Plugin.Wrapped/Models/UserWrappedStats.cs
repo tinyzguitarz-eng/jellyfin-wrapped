@@ -47,6 +47,21 @@ public class UserWrappedStats
 
     public long LongestBingeMs { get; set; }
 
+    /// <summary>
+    /// 1-based rank of this user's watch time among all users on the server for the year (0 if unranked).
+    /// </summary>
+    public int ServerWatchTimeRank { get; set; }
+
+    /// <summary>
+    /// Total number of users on the server included in the watch time ranking.
+    /// </summary>
+    public int TotalRankedUsers { get; set; }
+
+    /// <summary>
+    /// Number of plays per calendar month (index 0 = January .. index 11 = December).
+    /// </summary>
+    public int[] MonthlyPlays { get; set; } = new int[12];
+
     public double TotalHours => Math.Round(TotalWatchTimeMs / 3_600_000.0, 1);
 
     public string FormatOverview()

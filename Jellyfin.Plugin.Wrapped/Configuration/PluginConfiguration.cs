@@ -29,11 +29,11 @@ public static class WrappedCardKeys
     public static readonly IReadOnlyList<(string Key, string Label, string Description)> Catalog =
     [
         (Intro, "Intro / Title Card", "Year title and personalized greeting"),
-        (Overview, "Watch Time & Plays", "Total hours watched, plays, movies, and episodes"),
+        (Overview, "Watch Time & Plays", "Total hours watched, server rank, plays, movies, and episodes"),
         (TopShows, "Top 5 TV Shows", "Most-watched series with episode counts and hours"),
         (TopMovies, "Top 5 Movies", "Most-watched feature films of the year"),
-        (TopGenres, "Top 5 Genres", "Favorite genres ranked by play count"),
-        (Habits, "Viewing Habits", "Favorite client/device, busiest month, top day, and biggest binge"),
+        (TopGenres, "Top Genres (Pie Chart)", "Genre breakdown rendered as an animated pie chart"),
+        (Habits, "Viewing Habits", "Monthly plays line graph, busiest month, top day, and biggest binge"),
         (Outro, "Summary / Outro Card", "Final recap and sign-off for next year")
     ];
 }
