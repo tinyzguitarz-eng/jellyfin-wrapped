@@ -621,7 +621,7 @@ public class WrappedVideoGenerator
 
         var filterComplex =
             $"[0:v]crop=w={SlideWidth}:h={SlideHeight}:x=(iw-{SlideWidth})/2+(iw-{SlideWidth})*0.44*sin((t+{phaseStr})*0.58):y=(ih-{SlideHeight})/2+(ih-{SlideHeight})*0.44*cos((t+{phaseStr})*0.44)[bg];" +
-            $"[bg][1:v]overlay=0:0:eof_action=repeat:shortest=1,{postFilters}[vout]";
+            $"[bg][1:v]overlay=0:0:eof_action=repeat,{postFilters}[vout]";
 
         var args =
             $"-y -threads 2 -loop 1 -framerate {TargetFps} -t {durStr} -i \"{bgPath}\" " +
