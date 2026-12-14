@@ -324,13 +324,16 @@ public class WrappedStatsServiceTests
 
             foreach (var key in WrappedCardKeys.All)
             {
-                var png = generator.RenderSlidePreviewPng(stats, key, theme, 640);
-                Assert.True(png.Length > 2000, $"Expected non-empty PNG for {theme.FontFamily}/{key}");
-                // PNG magic header: 89 50 4E 47
-                Assert.Equal(0x89, png[0]);
-                Assert.Equal(0x50, png[1]);
-                Assert.Equal(0x4E, png[2]);
-                Assert.Equal(0x47, png[3]);
+                // Test both mid-animation keyframe and final settled frame
+                foreach (var progress in new[] { 0.35f, 1.0f })
+                {
+                    var png = generator.RenderSlidePreviewPng(stats, key, theme, 640, progress);
+                    Assert.True(png.Length > 2000, $"Expected non-empty PNG for {theme.FontFamily}/{key}@{progress}");
+                    Assert.Equal(0x89, png[0]);
+                    Assert.Equal(0x50, png[1]);
+                    Assert.Equal(0x4E, png[2]);
+                    Assert.Equal(0x47, png[3]);
+                }
             }
         }
     }

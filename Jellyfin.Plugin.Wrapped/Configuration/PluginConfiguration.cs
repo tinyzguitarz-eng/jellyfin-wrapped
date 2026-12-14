@@ -82,6 +82,17 @@ public class WrappedThemeSettings
     /// Whether to draw soft glowing accent circles behind slide content.
     /// </summary>
     public bool ShowAccentGlow { get; set; } = true;
+
+    /// <summary>
+    /// Motion style: "replay" (animated card reveals + bars + count-up + transitions),
+    /// "smooth" (still slides + smooth transitions), or "classic" (instant cuts).
+    /// </summary>
+    public string AnimationStyle { get; set; } = "replay";
+
+    /// <summary>
+    /// Transition effect between slides: "auto", "fade", "smoothleft", "smoothup", "dissolve", or "circleopen".
+    /// </summary>
+    public string TransitionStyle { get; set; } = "auto";
 }
 
 /// <summary>

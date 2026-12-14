@@ -192,6 +192,25 @@
                                             <option value="solid">Solid Color</option>
                                         </select>
                                     </div>
+                                    <div class="jw-color-field">
+                                        <label for="ThemeAnimationStyle">Card Animation</label>
+                                        <select id="ThemeAnimationStyle" class="jw-select">
+                                            <option value="replay">Apple Replay (Animated Cards + Transitions)</option>
+                                            <option value="smooth">Smooth Transitions Only (Faster)</option>
+                                            <option value="classic">Classic Slideshow (Instant Cuts)</option>
+                                        </select>
+                                    </div>
+                                    <div class="jw-color-field">
+                                        <label for="ThemeTransitionStyle">Slide Transition</label>
+                                        <select id="ThemeTransitionStyle" class="jw-select">
+                                            <option value="auto">Auto Mix (Replay Style)</option>
+                                            <option value="fade">Crossfade</option>
+                                            <option value="smoothleft">Smooth Slide Left</option>
+                                            <option value="smoothup">Smooth Slide Up</option>
+                                            <option value="dissolve">Dissolve</option>
+                                            <option value="circleopen">Circle Open</option>
+                                        </select>
+                                    </div>
                                 </div>
 
                                 <div class="jw-color-grid">
@@ -315,6 +334,8 @@
 
                 const themeFont = document.querySelector('#ThemeFontFamily');
                 const themeBgStyle = document.querySelector('#ThemeBackgroundStyle');
+                const themeAnimStyle = document.querySelector('#ThemeAnimationStyle');
+                const themeTransStyle = document.querySelector('#ThemeTransitionStyle');
                 const themeBgStart = document.querySelector('#ThemeBgStart');
                 const themeBgEnd = document.querySelector('#ThemeBgEnd');
                 const themeAccent = document.querySelector('#ThemeAccent');
@@ -357,7 +378,9 @@
                         AccentColor: themeAccent.value || '#A855F7',
                         TextColor: themeText.value || '#FFFFFF',
                         SecondaryTextColor: themeSecondaryText.value || '#CBD5E1',
-                        ShowAccentGlow: !!themeShowGlow.checked
+                        ShowAccentGlow: !!themeShowGlow.checked,
+                        AnimationStyle: themeAnimStyle.value || 'replay',
+                        TransitionStyle: themeTransStyle.value || 'auto'
                     };
                 }
 
@@ -372,6 +395,8 @@
                     themeSecondaryText.value = t.SecondaryTextColor || t.secondaryTextColor || '#CBD5E1';
                     const glow = t.ShowAccentGlow !== undefined ? t.ShowAccentGlow : (t.showAccentGlow !== undefined ? t.showAccentGlow : true);
                     themeShowGlow.checked = !!glow;
+                    themeAnimStyle.value = t.AnimationStyle || t.animationStyle || 'replay';
+                    themeTransStyle.value = t.TransitionStyle || t.transitionStyle || 'auto';
                 }
 
                 function renderThemePills() {

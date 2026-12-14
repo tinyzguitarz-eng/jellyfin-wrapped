@@ -8,20 +8,20 @@
     "category": "General",
     "versions": [
       {
-        "version": "0.3.1.0",
-        "changelog": "v0.3.1-beta.1: Fix dark-mode dropdown text readability and add Save / Save As named custom themes with delete support.",
+        "version": "0.4.0.0",
+        "changelog": "v0.4.0-beta.1: Apple Music Replay-inspired animations — frosted glass rounded cards, staggered entrance animations, animated counters & bars, ambient auras, and smooth FFmpeg xfade transitions.",
         "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.1-beta.1/jellyfin-wrapped_0.3.1.0-beta.1.zip",
-        "checksum": "2c39a2a50896b6062bae90fa68564e22",
-        "timestamp": "2026-12-12T19:30:13Z"
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.4.0-beta.1/jellyfin-wrapped_0.4.0.0-beta.1.zip",
+        "checksum": "34f27fb86fc323d87a7ba38c3df53562",
+        "timestamp": "2026-12-14T12:49:38Z"
       },
       {
-        "version": "0.3.0.0",
-        "changelog": "v0.3.0-beta.1: Slide Studio GUI with live 16:9 PNG slide preview, per-user card selection, and theme customization.",
+        "version": "0.3.1.0",
+        "changelog": "v0.3.1-beta.1: Fix dark-mode dropdown text readability and add Save / Save As named custom themes.",
         "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.0-beta.1/jellyfin-wrapped_0.3.0.0-beta.1.zip",
-        "checksum": "a5eef40f91771b67bc6e65c8f851e834",
-        "timestamp": "2026-12-12T18:26:07Z"
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.1-beta.1/jellyfin-wrapped_0.3.1.0-beta.1.zip",
+        "checksum": "6f7e04d727ec56b9606f89f74cf57ff5",
+        "timestamp": "2026-12-12T19:30:10Z"
       },
       {
         "version": "0.2.6.0",
@@ -30,14 +30,6 @@
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.6-beta.1/jellyfin-wrapped_0.2.6.0-beta.1.zip",
         "checksum": "a5eef40f91771b67bc6e65c8f851e834",
         "timestamp": "2026-12-11T21:33:53Z"
-      },
-      {
-        "version": "0.1.0.0",
-        "changelog": "Initial beta release (v0.1.0-beta.1).",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.1.0-beta.1/jellyfin-wrapped_0.1.0.0-beta.1.zip",
-        "checksum": "898cf33baa083305f9ee23b3d6251507",
-        "timestamp": "2026-12-11T12:45:45Z"
       }
     ]
   }

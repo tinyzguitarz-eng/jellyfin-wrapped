@@ -287,7 +287,9 @@ public class WrappedController : ControllerBase
         BackgroundStyle = src.BackgroundStyle,
         BackgroundColorStart = src.BackgroundColorStart,
         BackgroundColorEnd = src.BackgroundColorEnd,
-        ShowAccentGlow = src.ShowAccentGlow
+        ShowAccentGlow = src.ShowAccentGlow,
+        AnimationStyle = src.AnimationStyle,
+        TransitionStyle = src.TransitionStyle
     };
 
     /// <summary>

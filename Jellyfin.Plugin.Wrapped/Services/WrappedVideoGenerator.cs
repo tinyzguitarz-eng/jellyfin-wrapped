@@ -18,13 +18,27 @@ using SixLabors.ImageSharp.Processing;
 namespace Jellyfin.Plugin.Wrapped.Services;
 
 /// <summary>
-/// Renders personalized Wrapped stat slides, live PNG previews, posters, and MP4 videos
-/// using ImageSharp + embedded fonts + Jellyfin's built-in FFmpeg.
+/// Renders Apple Music Replay-inspired personalized Wrapped slides (frosted glass cards,
+/// staggered entrance animations, animated counters &amp; bars, ambient glow) and encodes
+/// smooth 1080p MP4 videos with FFmpeg xfade transitions.
 /// </summary>
 public class WrappedVideoGenerator
 {
     private const int SlideWidth = 1920;
     private const int SlideHeight = 1080;
+    private const int EntranceFrames = 18;
+    private const double EntranceFrameDuration = 0.05; // 18 * 0.05s = 0.90s silky entrance
+    private const double TransitionDurationSeconds = 0.65;
+
+    private static readonly string[] AutoTransitions =
+    [
+        "fade",
+        "smoothleft",
+        "smoothup",
+        "dissolve",
+        "smoothleft",
+        "circleopen"
+    ];
 
     private readonly IMediaEncoder _mediaEncoder;
     private readonly TracearrClient _tracearrClient;
@@ -145,7 +159,7 @@ public class WrappedVideoGenerator
             JellyfinUserId = userId,
             Username = string.IsNullOrWhiteSpace(username) ? "Viewer" : username,
             Year = year,
-            TotalWatchTimeMs = 1_125_000_000, // 312.5 hours
+            TotalWatchTimeMs = 1_125_000_000,
             TotalPlays = 418,
             MoviesWatched = 84,
             UniqueMovies = 76,
@@ -186,16 +200,17 @@ public class WrappedVideoGenerator
     }
 
     /// <summary>
-    /// Renders a single slide in memory as a PNG byte array for live preview in the Dashboard Slide Studio.
+    /// Renders a single settled slide (progress = 1.0) in memory as a PNG byte array for live preview.
     /// </summary>
     public byte[] RenderSlidePreviewPng(
         UserWrappedStats stats,
         string slideKey,
         WrappedThemeSettings? themeOverride = null,
-        int previewWidth = 960)
+        int previewWidth = 960,
+        float animProgress = 1.0f)
     {
         var theme = themeOverride ?? Plugin.Instance?.Configuration.Theme ?? new WrappedThemeSettings();
-        using var img = RenderSingleSlideImage(stats, slideKey, theme);
+        using var img = RenderSingleSlideImage(stats, slideKey, theme, Math.Clamp(animProgress, 0f, 1f));
 
         if (previewWidth > 0 && previewWidth < SlideWidth)
         {
@@ -209,8 +224,7 @@ public class WrappedVideoGenerator
     }
 
     /// <summary>
-    /// Generates (or regenerates) stats, poster, and MP4 video for a single Jellyfin user
-    /// using their configured enabled cards and the active theme customization.
+    /// Generates (or regenerates) stats, poster, and animated MP4 video for a single Jellyfin user.
     /// </summary>
     public async Task<UserWrappedStats> GenerateForUserAsync(
         Guid userId,
@@ -255,7 +269,6 @@ public class WrappedVideoGenerator
             var posterPath = GetPosterPath(year, userId);
             RenderPosterImage(posterPath, year, username, stats, theme);
 
-            // Render enabled slides to temp folder and stitch into MP4
             var slidesDir = System.IO.Path.Combine(outDir, "slides");
             if (Directory.Exists(slidesDir))
             {
@@ -263,11 +276,43 @@ public class WrappedVideoGenerator
             }
 
             Directory.CreateDirectory(slidesDir);
-            var slidePaths = RenderSelectedSlides(stats, slidesDir, enabledCards, theme);
 
+            var slideKeys = GetEffectiveSlideKeys(stats, enabledCards);
             var slideDuration = Math.Clamp(config?.SlideDurationSeconds ?? 5, 2, 15);
+            var animStyle = (theme.AnimationStyle ?? "replay").Trim().ToLowerInvariant();
             var videoPath = GetVideoPath(year, userId);
-            await EncodeSlidesToMp4Async(slidePaths, videoPath, slideDuration, cancellationToken).ConfigureAwait(false);
+
+            if (animStyle == "classic")
+            {
+                var stillPaths = RenderStillSlides(stats, slideKeys, slidesDir, theme);
+                await EncodeSimpleConcatAsync(stillPaths, videoPath, slideDuration, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var useCardAnimations = animStyle != "smooth";
+                var slideManifests = await RenderSlideSequencesAsync(
+                    stats,
+                    slideKeys,
+                    slidesDir,
+                    theme,
+                    slideDuration,
+                    useCardAnimations,
+                    cancellationToken).ConfigureAwait(false);
+
+                var xfadeOk = await TryEncodeWithXfadeAsync(
+                    slideManifests,
+                    videoPath,
+                    slideDuration,
+                    theme.TransitionStyle ?? "auto",
+                    cancellationToken).ConfigureAwait(false);
+
+                if (!xfadeOk)
+                {
+                    _logger.LogWarning("FFmpeg xfade encoding failed; falling back to simple concat.");
+                    var fallbackStills = slideManifests.Select(m => m.FinalFramePath).ToList();
+                    await EncodeSimpleConcatAsync(fallbackStills, videoPath, slideDuration, cancellationToken).ConfigureAwait(false);
+                }
+            }
 
             try
             {
@@ -279,10 +324,11 @@ public class WrappedVideoGenerator
             }
 
             _logger.LogInformation(
-                "Generated {Year} Wrapped video for {Username} ({Slides} slides, {Plays} plays, {Hours}h) at {Path}",
+                "Generated {Year} Wrapped video ({Style}) for {Username} ({Slides} slides, {Plays} plays, {Hours}h) at {Path}",
                 year,
+                animStyle,
                 username,
-                slidePaths.Count,
+                slideKeys.Count,
                 stats.TotalPlays,
                 stats.TotalHours,
                 videoPath);
@@ -299,14 +345,19 @@ public class WrappedVideoGenerator
     {
         var config = Plugin.Instance?.Configuration;
         var enabledCards = config?.GetEnabledCardsForUser(stats.JellyfinUserId) ?? [.. WrappedCardKeys.All];
-        var slideCount = GetEffectiveSlideKeys(stats, enabledCards).Count;
+        var slideCount = Math.Max(1, GetEffectiveSlideKeys(stats, enabledCards).Count);
         var slideDuration = Math.Clamp(config?.SlideDurationSeconds ?? 5, 2, 15);
-        return TimeSpan.FromSeconds(Math.Max(1, slideCount) * slideDuration).Ticks;
+        var animStyle = (config?.Theme?.AnimationStyle ?? "replay").Trim().ToLowerInvariant();
+
+        double totalSec = slideCount * slideDuration;
+        if (animStyle != "classic" && slideCount > 1)
+        {
+            totalSec -= (slideCount - 1) * TransitionDurationSeconds;
+        }
+
+        return TimeSpan.FromSeconds(Math.Max(2, totalSec)).Ticks;
     }
 
-    /// <summary>
-    /// Determines which slides will actually be rendered for a user given their stats and enabled card list.
-    /// </summary>
     public static List<string> GetEffectiveSlideKeys(UserWrappedStats stats, IReadOnlyList<string> enabledCards)
     {
         if (stats.TotalPlays == 0)
@@ -351,31 +402,97 @@ public class WrappedVideoGenerator
         return result;
     }
 
-    private List<string> RenderSelectedSlides(
+    private sealed record SlideSequenceManifest(string ConcatFilePath, string FinalFramePath, double DurationSeconds);
+
+    private List<string> RenderStillSlides(
         UserWrappedStats stats,
+        List<string> slideKeys,
         string slidesDir,
-        IReadOnlyList<string> enabledCards,
         WrappedThemeSettings theme)
     {
-        var keys = GetEffectiveSlideKeys(stats, enabledCards);
-        var paths = new List<string>(keys.Count);
-        for (int i = 0; i < keys.Count; i++)
+        var paths = new string[slideKeys.Count];
+        Parallel.For(0, slideKeys.Count, i =>
         {
-            var path = System.IO.Path.Combine(slidesDir, $"slide_{i + 1:D2}_{keys[i]}.png");
-            using var img = RenderSingleSlideImage(stats, keys[i], theme);
+            var path = System.IO.Path.Combine(slidesDir, $"slide_{i + 1:D2}_{slideKeys[i]}.png");
+            using var img = RenderSingleSlideImage(stats, slideKeys[i], theme, 1.0f);
             img.SaveAsPng(path);
-            paths.Add(path);
-        }
-
-        return paths;
+            paths[i] = path;
+        });
+        return paths.ToList();
     }
 
-    private Image<Rgba32> RenderSingleSlideImage(UserWrappedStats stats, string slideKey, WrappedThemeSettings theme)
+    private async Task<List<SlideSequenceManifest>> RenderSlideSequencesAsync(
+        UserWrappedStats stats,
+        List<string> slideKeys,
+        string slidesDir,
+        WrappedThemeSettings theme,
+        int slideDurationSeconds,
+        bool animateEntrance,
+        CancellationToken cancellationToken)
+    {
+        var manifests = new List<SlideSequenceManifest>(slideKeys.Count);
+
+        for (int s = 0; s < slideKeys.Count; s++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var key = slideKeys[s];
+            var subDir = System.IO.Path.Combine(slidesDir, $"s{s + 1:D2}_{key}");
+            Directory.CreateDirectory(subDir);
+
+            var sb = new StringBuilder();
+            string finalFramePath;
+
+            if (animateEntrance)
+            {
+                var framePaths = new string[EntranceFrames];
+                Parallel.For(0, EntranceFrames, f =>
+                {
+                    float progress = (f + 1) / (float)EntranceFrames;
+                    var framePath = System.IO.Path.Combine(subDir, $"f_{f + 1:D2}.png");
+                    using var img = RenderSingleSlideImage(stats, key, theme, progress);
+                    img.SaveAsPng(framePath);
+                    framePaths[f] = framePath;
+                });
+
+                var entranceTotal = (EntranceFrames - 1) * EntranceFrameDuration;
+                var holdDuration = Math.Max(0.5, slideDurationSeconds - entranceTotal);
+
+                for (int f = 0; f < EntranceFrames - 1; f++)
+                {
+                    sb.AppendLine($"file '{EscapeConcatPath(framePaths[f])}'");
+                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "duration {0:0.###}", EntranceFrameDuration));
+                }
+
+                finalFramePath = framePaths[^1];
+                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "duration {0:0.###}", holdDuration));
+                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
+            }
+            else
+            {
+                finalFramePath = System.IO.Path.Combine(subDir, "still.png");
+                using var img = RenderSingleSlideImage(stats, key, theme, 1.0f);
+                img.SaveAsPng(finalFramePath);
+
+                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "duration {0:0.###}", (double)slideDurationSeconds));
+                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
+            }
+
+            var concatPath = System.IO.Path.Combine(subDir, "clip.txt");
+            await File.WriteAllTextAsync(concatPath, sb.ToString(), cancellationToken).ConfigureAwait(false);
+            manifests.Add(new SlideSequenceManifest(concatPath, finalFramePath, slideDurationSeconds));
+        }
+
+        return manifests;
+    }
+
+    private Image<Rgba32> RenderSingleSlideImage(UserWrappedStats stats, string slideKey, WrappedThemeSettings theme, float animProgress)
     {
         return slideKey.ToLowerInvariant() switch
         {
-            WrappedCardKeys.Intro => RenderIntroSlide(stats, theme),
-            WrappedCardKeys.Overview => RenderOverviewSlide(stats, theme),
+            WrappedCardKeys.Intro => RenderIntroSlide(stats, theme, animProgress),
+            WrappedCardKeys.Overview => RenderOverviewSlide(stats, theme, animProgress),
             WrappedCardKeys.TopShows => RenderRankedSlide(
                 $"YOUR TOP SHOWS OF {stats.Year}",
                 "The series you couldn't stop watching",
@@ -384,7 +501,8 @@ public class WrappedVideoGenerator
                 Color.ParseHex("#0F172A"),
                 Color.ParseHex("#311042"),
                 Color.ParseHex("#A855F7"),
-                theme),
+                theme,
+                animProgress),
             WrappedCardKeys.TopMovies => RenderRankedSlide(
                 $"YOUR TOP MOVIES OF {stats.Year}",
                 "Feature films that defined your year",
@@ -393,7 +511,8 @@ public class WrappedVideoGenerator
                 Color.ParseHex("#0D1B2A"),
                 Color.ParseHex("#1B3A4B"),
                 Color.ParseHex("#06B6D4"),
-                theme),
+                theme,
+                animProgress),
             WrappedCardKeys.TopGenres => RenderRankedSlide(
                 "YOUR TOP GENRES",
                 "The moods you kept coming back to",
@@ -402,10 +521,11 @@ public class WrappedVideoGenerator
                 Color.ParseHex("#1A1025"),
                 Color.ParseHex("#4A154B"),
                 Color.ParseHex("#EC4899"),
-                theme),
-            WrappedCardKeys.Habits => RenderHabitsSlide(stats, theme),
-            WrappedCardKeys.Outro => RenderOutroSlide(stats, theme),
-            _ => RenderEmptySlide(stats, theme)
+                theme,
+                animProgress),
+            WrappedCardKeys.Habits => RenderHabitsSlide(stats, theme, animProgress),
+            WrappedCardKeys.Outro => RenderOutroSlide(stats, theme, animProgress),
+            _ => RenderEmptySlide(stats, theme, animProgress)
         };
     }
 
@@ -429,6 +549,59 @@ public class WrappedVideoGenerator
         return fallback;
     }
 
+    private static Color WithAlpha(Color color, float alpha)
+    {
+        var p = color.ToPixel<Rgba32>();
+        var a = (byte)Math.Clamp((int)Math.Round(p.A * Math.Clamp(alpha, 0f, 1f)), 0, 255);
+        return Color.FromRgba(p.R, p.G, p.B, a);
+    }
+
+    private static float EaseOutCubic(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        var inv = 1f - t;
+        return 1f - (inv * inv * inv);
+    }
+
+    private static float Stagger(float globalProgress, float start, float duration)
+    {
+        if (globalProgress <= start) return 0f;
+        if (globalProgress >= start + duration) return 1f;
+        return EaseOutCubic((globalProgress - start) / duration);
+    }
+
+    private static IPath BuildRoundedRectPath(float x, float y, float width, float height, float radius)
+    {
+        radius = Math.Min(radius, Math.Min(width, height) / 2f);
+        var pb = new PathBuilder();
+        pb.MoveTo(new PointF(x + radius, y));
+        pb.LineTo(new PointF(x + width - radius, y));
+        pb.AddArc(new PointF(x + width - radius, y + radius), radius, radius, 0, -90, 90);
+        pb.LineTo(new PointF(x + width, y + height - radius));
+        pb.AddArc(new PointF(x + width - radius, y + height - radius), radius, radius, 0, 0, 90);
+        pb.LineTo(new PointF(x + radius, y + height));
+        pb.AddArc(new PointF(x + radius, y + height - radius), radius, radius, 0, 90, 90);
+        pb.LineTo(new PointF(x, y + radius));
+        pb.AddArc(new PointF(x + radius, y + radius), radius, radius, 0, 180, 90);
+        pb.CloseFigure();
+        return pb.Build();
+    }
+
+    private static void DrawGlassCard(
+        IImageProcessingContext ctx,
+        float x,
+        float y,
+        float width,
+        float height,
+        float radius,
+        float alpha = 1f)
+    {
+        if (alpha <= 0.01f) return;
+        var path = BuildRoundedRectPath(x, y, width, height, radius);
+        ctx.Fill(Color.FromRgba(15, 23, 42, (byte)(165 * alpha)), path);
+        ctx.Draw(Color.FromRgba(255, 255, 255, (byte)(44 * alpha)), 2f, path);
+    }
+
     private static Image<Rgba32> CreateSlideBackground(
         int width,
         int height,
@@ -436,6 +609,7 @@ public class WrappedVideoGenerator
         Color defaultStart,
         Color defaultEnd,
         Color defaultAccent,
+        float animProgress,
         out Color resolvedAccent)
     {
         var style = (theme.BackgroundStyle ?? "per_slide").Trim().ToLowerInvariant();
@@ -463,67 +637,106 @@ public class WrappedVideoGenerator
 
         if (theme.ShowAccentGlow)
         {
-            DrawAccentCircles(img, resolvedAccent, Color.ParseHex("#38BDF8"));
+            DrawAmbientAuras(img, resolvedAccent, Color.ParseHex("#38BDF8"), animProgress);
         }
 
         return img;
     }
 
-    private Image<Rgba32> RenderIntroSlide(UserWrappedStats stats, WrappedThemeSettings theme)
+    private Image<Rgba32> RenderIntroSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#E2E8F0"));
         var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#3B0764"), defaultAccent, out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#3B0764"), defaultAccent, p, out var accent);
+
+        var pBadge = Stagger(p, 0.00f, 0.45f);
+        var pYear = Stagger(p, 0.12f, 0.55f);
+        var pGreet = Stagger(p, 0.35f, 0.50f);
+        var pFooter = Stagger(p, 0.55f, 0.45f);
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, "JELLYFIN WRAPPED", bold.CreateFont(36), accent, SlideHeight * 0.28f);
-            DrawCenteredText(ctx, stats.Year.ToString(CultureInfo.InvariantCulture), bold.CreateFont(210), textColor, SlideHeight * 0.45f);
-            DrawCenteredText(ctx, $"Hey {stats.Username}, ready to relive your year?", regular.CreateFont(48), subColor, SlideHeight * 0.68f);
-            DrawCenteredText(ctx, "Powered by Tracearr", regular.CreateFont(28), subColor, SlideHeight * 0.88f);
+            // Pill badge
+            if (pBadge > 0.01f)
+            {
+                var pillY = (SlideHeight * 0.25f) + ((1f - pBadge) * 35f);
+                var pill = BuildRoundedRectPath((SlideWidth - 460f) / 2f, pillY - 32f, 460f, 64f, 32f);
+                ctx.Fill(WithAlpha(accent, 0.22f * pBadge), pill);
+                ctx.Draw(WithAlpha(accent, 0.65f * pBadge), 2f, pill);
+                DrawCenteredText(ctx, "JELLYFIN WRAPPED", bold.CreateFont(30), WithAlpha(accent, pBadge), pillY);
+            }
+
+            if (pYear > 0.01f)
+            {
+                var yearSize = 185f + (25f * pYear);
+                var yearY = (SlideHeight * 0.46f) + ((1f - pYear) * 55f);
+                DrawCenteredText(ctx, stats.Year.ToString(CultureInfo.InvariantCulture), bold.CreateFont(yearSize), WithAlpha(textColor, pYear), yearY);
+            }
+
+            if (pGreet > 0.01f)
+            {
+                var greetY = (SlideHeight * 0.67f) + ((1f - pGreet) * 40f);
+                DrawCenteredText(ctx, $"Hey {stats.Username}, ready to relive your year?", regular.CreateFont(46), WithAlpha(subColor, pGreet), greetY);
+            }
+
+            if (pFooter > 0.01f)
+            {
+                DrawCenteredText(ctx, "Powered by Tracearr", regular.CreateFont(26), WithAlpha(subColor, 0.75f * pFooter), SlideHeight * 0.88f);
+            }
         });
 
         return img;
     }
 
-    private Image<Rgba32> RenderEmptySlide(UserWrappedStats stats, WrappedThemeSettings theme)
+    private Image<Rgba32> RenderEmptySlide(UserWrappedStats stats, WrappedThemeSettings theme, float p)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#94A3B8"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0F172A"), Color.ParseHex("#1E293B"), Color.ParseHex("#A855F7"), out _);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0F172A"), Color.ParseHex("#1E293B"), Color.ParseHex("#A855F7"), p, out _);
 
+        var t = EaseOutCubic(p);
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, $"No {stats.Year} watch history found yet", bold.CreateFont(64), textColor, SlideHeight * 0.42f);
-            DrawCenteredText(ctx, "Start watching on Jellyfin and check back soon!", regular.CreateFont(38), subColor, SlideHeight * 0.55f);
+            DrawCenteredText(ctx, $"No {stats.Year} watch history found yet", bold.CreateFont(64), WithAlpha(textColor, t), (SlideHeight * 0.42f) + ((1f - t) * 35f));
+            DrawCenteredText(ctx, "Start watching on Jellyfin and check back soon!", regular.CreateFont(38), WithAlpha(subColor, t), (SlideHeight * 0.55f) + ((1f - t) * 25f));
         });
         return img;
     }
 
-    private Image<Rgba32> RenderOverviewSlide(UserWrappedStats stats, WrappedThemeSettings theme)
+    private Image<Rgba32> RenderOverviewSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#091526"), Color.ParseHex("#134E4A"), Color.ParseHex("#2DD4BF"), out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#091526"), Color.ParseHex("#134E4A"), Color.ParseHex("#2DD4BF"), p, out var accent);
 
         var isPerSlide = string.Equals(theme.BackgroundStyle, "per_slide", StringComparison.OrdinalIgnoreCase);
         var card1Accent = isPerSlide ? Color.ParseHex("#2DD4BF") : accent;
         var card2Accent = isPerSlide ? Color.ParseHex("#38BDF8") : accent;
         var card3Accent = isPerSlide ? Color.ParseHex("#A855F7") : accent;
 
+        var pHero = Stagger(p, 0.00f, 0.65f);
+        var pC1 = Stagger(p, 0.20f, 0.55f);
+        var pC2 = Stagger(p, 0.34f, 0.55f);
+        var pC3 = Stagger(p, 0.48f, 0.52f);
+
+        var displayHours = stats.TotalHours * pHero;
+        var displayPlays = (int)Math.Round(stats.TotalPlays * pC1);
+        var displayMovies = (int)Math.Round(stats.MoviesWatched * pC2);
+        var displayEpisodes = (int)Math.Round(stats.EpisodesWatched * pC3);
+
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, "TOTAL TIME WATCHED", bold.CreateFont(34), accent, 150);
-            DrawCenteredText(ctx, $"{stats.TotalHours:N1} HOURS", bold.CreateFont(148), textColor, 310);
-            DrawCenteredText(ctx, UserWrappedStats.FormatDuration(stats.TotalWatchTimeMs), regular.CreateFont(42), subColor, 440);
+            DrawCenteredText(ctx, "TOTAL TIME WATCHED", bold.CreateFont(32), WithAlpha(accent, Math.Min(1f, pHero * 1.4f)), 140 + ((1f - pHero) * 20f));
+            DrawCenteredText(ctx, $"{displayHours:N1} HOURS", bold.CreateFont(148), WithAlpha(textColor, Math.Min(1f, pHero * 1.3f)), 300 + ((1f - pHero) * 35f));
+            DrawCenteredText(ctx, UserWrappedStats.FormatDuration((long)(stats.TotalWatchTimeMs * pHero)), regular.CreateFont(40), WithAlpha(subColor, pHero), 430);
 
-            DrawStatCard(ctx, bold, regular, 180, 560, 480, 320, stats.TotalPlays.ToString("N0", CultureInfo.InvariantCulture), "TOTAL PLAYS", card1Accent, textColor, subColor);
-            DrawStatCard(ctx, bold, regular, 720, 560, 480, 320, stats.MoviesWatched.ToString("N0", CultureInfo.InvariantCulture), $"MOVIES ({stats.UniqueMovies} unique)", card2Accent, textColor, subColor);
-            DrawStatCard(ctx, bold, regular, 1260, 560, 480, 320, stats.EpisodesWatched.ToString("N0", CultureInfo.InvariantCulture), $"EPISODES ({stats.UniqueShows} shows)", card3Accent, textColor, subColor);
+            DrawGlassStatCard(ctx, bold, regular, 180, 555 + ((1f - pC1) * 70f), 480, 325, displayPlays.ToString("N0", CultureInfo.InvariantCulture), "TOTAL PLAYS", card1Accent, textColor, subColor, pC1);
+            DrawGlassStatCard(ctx, bold, regular, 720, 555 + ((1f - pC2) * 70f), 480, 325, displayMovies.ToString("N0", CultureInfo.InvariantCulture), $"MOVIES ({stats.UniqueMovies} unique)", card2Accent, textColor, subColor, pC2);
+            DrawGlassStatCard(ctx, bold, regular, 1260, 555 + ((1f - pC3) * 70f), 480, 325, displayEpisodes.ToString("N0", CultureInfo.InvariantCulture), $"EPISODES ({stats.UniqueShows} shows)", card3Accent, textColor, subColor, pC3);
         });
 
         return img;
@@ -537,19 +750,21 @@ public class WrappedVideoGenerator
         Color bgStart,
         Color bgEnd,
         Color defaultAccent,
-        WrappedThemeSettings theme)
+        WrappedThemeSettings theme,
+        float p)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, bgStart, bgEnd, defaultAccent, out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, bgStart, bgEnd, defaultAccent, p, out var accent);
 
         var maxMetric = items.Count > 0 ? Math.Max(1L, items.Max(x => x.WatchTimeMs > 0 ? x.WatchTimeMs : x.Count)) : 1L;
+        var pHeader = Stagger(p, 0.00f, 0.35f);
 
         img.Mutate(ctx =>
         {
-            ctx.DrawText(title, bold.CreateFont(58), textColor, new PointF(140, 100));
-            ctx.DrawText(subtitle, regular.CreateFont(32), subColor, new PointF(140, 175));
+            ctx.DrawText(title, bold.CreateFont(56), WithAlpha(textColor, pHeader), new PointF(140, 95 + ((1f - pHeader) * 24f)));
+            ctx.DrawText(subtitle, regular.CreateFont(31), WithAlpha(subColor, pHeader), new PointF(140, 170 + ((1f - pHeader) * 20f)));
 
             if (items.Count == 0)
             {
@@ -557,113 +772,150 @@ public class WrappedVideoGenerator
                 return;
             }
 
-            float y = 280;
+            float baseY = 270;
             for (int i = 0; i < items.Count && i < 5; i++)
             {
+                var rowP = Stagger(p, 0.08f + (i * 0.11f), 0.48f);
+                if (rowP <= 0.01f) continue;
+
                 var item = items[i];
                 var metricVal = item.WatchTimeMs > 0 ? item.WatchTimeMs : item.Count;
-                var ratio = Math.Clamp((float)metricVal / maxMetric, 0.12f, 1.0f);
+                var targetRatio = Math.Clamp((float)metricVal / maxMetric, 0.12f, 1.0f);
+                var barP = Stagger(p, 0.18f + (i * 0.11f), 0.45f);
+                var currentRatio = targetRatio * barP;
 
-                ctx.Fill(Color.FromRgba(15, 23, 42, 175), new RectangularPolygon(140, y, 1640, 125));
-                ctx.Fill(accent, new RectangularPolygon(140, y, 100, 125));
+                float xOffset = (1f - rowP) * 90f;
+                float y = baseY + (i * 150) + ((1f - rowP) * 22f);
 
-                var rankOpts = new RichTextOptions(bold.CreateFont(44))
+                // Frosted glass rounded card
+                DrawGlassCard(ctx, 140 + xOffset, y, 1640, 128, 22f, rowP);
+
+                // Rounded rank pill
+                var badgePath = BuildRoundedRectPath(162 + xOffset, y + 22, 82, 84, 18f);
+                ctx.Fill(WithAlpha(accent, rowP), badgePath);
+
+                var rankOpts = new RichTextOptions(bold.CreateFont(38))
                 {
-                    Origin = new PointF(190, y + 62),
+                    Origin = new PointF(203 + xOffset, y + 64),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
                 };
-                ctx.DrawText(rankOpts, $"#{i + 1}", Color.White);
+                ctx.DrawText(rankOpts, $"#{i + 1}", WithAlpha(Color.White, rowP));
 
-                ctx.DrawText(Truncate(item.Name, 54), bold.CreateFont(38), textColor, new PointF(270, y + 20));
-                ctx.DrawText(metricFormatter(item), regular.CreateFont(26), subColor, new PointF(270, y + 72));
+                ctx.DrawText(Truncate(item.Name, 52), bold.CreateFont(37), WithAlpha(textColor, rowP), new PointF(272 + xOffset, y + 20));
+                ctx.DrawText(metricFormatter(item), regular.CreateFont(25), WithAlpha(subColor, rowP), new PointF(272 + xOffset, y + 68));
 
-                const float barMaxWidth = 1480f;
-                ctx.Fill(Color.FromRgba(255, 255, 255, 28), new RectangularPolygon(270, y + 109, barMaxWidth, 8));
-                ctx.Fill(accent, new RectangularPolygon(270, y + 109, barMaxWidth * ratio, 8));
+                // Smooth rounded progress bar track & animated fill
+                const float barMaxWidth = 1470f;
+                var trackPath = BuildRoundedRectPath(272 + xOffset, y + 106, barMaxWidth, 9, 4.5f);
+                ctx.Fill(Color.FromRgba(255, 255, 255, (byte)(30 * rowP)), trackPath);
 
-                y += 148;
+                var fillW = Math.Max(10f, barMaxWidth * currentRatio);
+                if (barP > 0.02f)
+                {
+                    var fillPath = BuildRoundedRectPath(272 + xOffset, y + 106, fillW, 9, 4.5f);
+                    ctx.Fill(WithAlpha(accent, rowP), fillPath);
+                }
             }
         });
 
         return img;
     }
 
-    private Image<Rgba32> RenderHabitsSlide(UserWrappedStats stats, WrappedThemeSettings theme)
+    private Image<Rgba32> RenderHabitsSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1E1B4B"), Color.ParseHex("#312E81"), Color.ParseHex("#F472B6"), out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#1E1B4B"), Color.ParseHex("#312E81"), Color.ParseHex("#F472B6"), p, out var accent);
 
         var isPerSlide = string.Equals(theme.BackgroundStyle, "per_slide", StringComparison.OrdinalIgnoreCase);
+        var pHeader = Stagger(p, 0.00f, 0.35f);
+        var p1 = Stagger(p, 0.10f, 0.50f);
+        var p2 = Stagger(p, 0.22f, 0.50f);
+        var p3 = Stagger(p, 0.34f, 0.50f);
+        var p4 = Stagger(p, 0.46f, 0.50f);
 
         img.Mutate(ctx =>
         {
-            ctx.DrawText("HOW YOU WATCHED", bold.CreateFont(58), textColor, new PointF(140, 100));
-            ctx.DrawText($"Your {stats.Year} streaming habits", regular.CreateFont(32), subColor, new PointF(140, 175));
+            ctx.DrawText("HOW YOU WATCHED", bold.CreateFont(56), WithAlpha(textColor, pHeader), new PointF(140, 95 + ((1f - pHeader) * 24f)));
+            ctx.DrawText($"Your {stats.Year} streaming habits", regular.CreateFont(31), WithAlpha(subColor, pHeader), new PointF(140, 170 + ((1f - pHeader) * 20f)));
 
-            DrawHighlightBox(
-                ctx, bold, regular, 140, 290, 780, 300,
+            DrawGlassHighlightBox(
+                ctx, bold, regular, 140, 285 + ((1f - p1) * 55f), 785, 305,
                 "FAVORITE CLIENT",
                 Truncate(stats.FavoriteDevice ?? "Jellyfin", 24),
                 stats.FavoriteDevicePlays > 0 ? $"{stats.FavoriteDevicePlays:N0} plays" : string.Empty,
-                isPerSlide ? Color.ParseHex("#38BDF8") : accent, textColor, subColor);
+                isPerSlide ? Color.ParseHex("#38BDF8") : accent, textColor, subColor, p1);
 
-            DrawHighlightBox(
-                ctx, bold, regular, 990, 290, 780, 300,
+            DrawGlassHighlightBox(
+                ctx, bold, regular, 985, 285 + ((1f - p2) * 55f), 785, 305,
                 "BUSIEST MONTH",
                 stats.MostActiveMonth ?? "—",
                 stats.MostActiveMonthMs > 0 ? UserWrappedStats.FormatDuration(stats.MostActiveMonthMs) : string.Empty,
-                isPerSlide ? Color.ParseHex("#A855F7") : accent, textColor, subColor);
+                isPerSlide ? Color.ParseHex("#A855F7") : accent, textColor, subColor, p2);
 
-            DrawHighlightBox(
-                ctx, bold, regular, 140, 640, 780, 300,
+            DrawGlassHighlightBox(
+                ctx, bold, regular, 140, 640 + ((1f - p3) * 55f), 785, 305,
                 "FAVORITE DAY",
                 stats.FavoriteDayOfWeek ?? "—",
                 "Your prime watch day",
-                isPerSlide ? Color.ParseHex("#F472B6") : accent, textColor, subColor);
+                isPerSlide ? Color.ParseHex("#F472B6") : accent, textColor, subColor, p3);
 
-            DrawHighlightBox(
-                ctx, bold, regular, 990, 640, 780, 300,
+            DrawGlassHighlightBox(
+                ctx, bold, regular, 985, 640 + ((1f - p4) * 55f), 785, 305,
                 "BIGGEST BINGE DAY",
                 stats.LongestBingeDate ?? "—",
                 stats.LongestBingeMs > 0 ? UserWrappedStats.FormatDuration(stats.LongestBingeMs) : string.Empty,
-                isPerSlide ? Color.ParseHex("#FBBF24") : accent, textColor, subColor);
+                isPerSlide ? Color.ParseHex("#FBBF24") : accent, textColor, subColor, p4);
         });
 
         return img;
     }
 
-    private Image<Rgba32> RenderOutroSlide(UserWrappedStats stats, WrappedThemeSettings theme)
+    private Image<Rgba32> RenderOutroSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#E2E8F0"));
         var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
-        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#1E1B4B"), defaultAccent, out var accent);
+        var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#1E1B4B"), defaultAccent, p, out var accent);
+
+        var pTitle = Stagger(p, 0.00f, 0.45f);
+        var pCard = Stagger(p, 0.20f, 0.55f);
+        var pSign = Stagger(p, 0.48f, 0.50f);
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, $"THAT'S A WRAP ON {stats.Year}!", bold.CreateFont(78), textColor, 280);
-            DrawCenteredText(
-                ctx,
-                $"{stats.TotalHours:N1} hours  •  {stats.MoviesWatched} movies  •  {stats.EpisodesWatched} episodes",
-                regular.CreateFont(44),
-                accent,
-                430);
+            DrawCenteredText(ctx, $"THAT'S A WRAP ON {stats.Year}!", bold.CreateFont(74), WithAlpha(textColor, pTitle), 230 + ((1f - pTitle) * 35f));
 
-            if (stats.TopShows.Count > 0)
+            if (pCard > 0.01f)
             {
-                DrawCenteredText(ctx, $"#1 Show: {Truncate(stats.TopShows[0].Name, 45)}", bold.CreateFont(38), subColor, 560);
+                var cardY = 340 + ((1f - pCard) * 45f);
+                DrawGlassCard(ctx, 260, cardY, 1400, 355, 28f, pCard);
+
+                DrawCenteredText(
+                    ctx,
+                    $"{stats.TotalHours:N1} hours  •  {stats.MoviesWatched} movies  •  {stats.EpisodesWatched} episodes",
+                    bold.CreateFont(42),
+                    WithAlpha(accent, pCard),
+                    cardY + 95);
+
+                if (stats.TopShows.Count > 0)
+                {
+                    DrawCenteredText(ctx, $"#1 Show: {Truncate(stats.TopShows[0].Name, 45)}", regular.CreateFont(36), WithAlpha(subColor, pCard), cardY + 190);
+                }
+
+                if (stats.TopMovies.Count > 0)
+                {
+                    DrawCenteredText(ctx, $"#1 Movie: {Truncate(stats.TopMovies[0].Name, 45)}", regular.CreateFont(36), WithAlpha(subColor, pCard), cardY + 260);
+                }
             }
 
-            if (stats.TopMovies.Count > 0)
+            if (pSign > 0.01f)
             {
-                DrawCenteredText(ctx, $"#1 Movie: {Truncate(stats.TopMovies[0].Name, 45)}", bold.CreateFont(38), subColor, 630);
+                DrawCenteredText(ctx, $"See you in {stats.Year + 1}, {stats.Username}!", bold.CreateFont(48), WithAlpha(accent, pSign), 820 + ((1f - pSign) * 30f));
             }
-
-            DrawCenteredText(ctx, $"See you in {stats.Year + 1}, {stats.Username}!", bold.CreateFont(50), accent, 810);
         });
 
         return img;
@@ -678,7 +930,7 @@ public class WrappedVideoGenerator
         var subColor = ParseColorOrDefault(theme.SecondaryTextColor, Color.ParseHex("#CBD5E1"));
         var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
 
-        using var img = CreateSlideBackground(w, h, theme, Color.ParseHex("#0F172A"), Color.ParseHex("#4C1D95"), defaultAccent, out var accent);
+        using var img = CreateSlideBackground(w, h, theme, Color.ParseHex("#0F172A"), Color.ParseHex("#4C1D95"), defaultAccent, 1.0f, out var accent);
 
         img.Mutate(ctx =>
         {
@@ -693,8 +945,9 @@ public class WrappedVideoGenerator
 
             if (stats is not null && stats.TotalPlays > 0)
             {
-                DrawCenteredText(ctx, $"{stats.TotalHours:N1} HOURS WATCHED", bold.CreateFont(40), textColor, 1040, w);
-                DrawCenteredText(ctx, $"{stats.TotalPlays:N0} PLAYS", regular.CreateFont(34), subColor, 1110, w);
+                DrawGlassCard(ctx, 110, 985, 780, 190, 26f, 1f);
+                DrawCenteredText(ctx, $"{stats.TotalHours:N1} HOURS WATCHED", bold.CreateFont(40), textColor, 1055, w);
+                DrawCenteredText(ctx, $"{stats.TotalPlays:N0} PLAYS", regular.CreateFont(34), subColor, 1120, w);
             }
 
             DrawCenteredText(ctx, "Powered by Tracearr", regular.CreateFont(28), subColor, 1380, w);
@@ -703,7 +956,7 @@ public class WrappedVideoGenerator
         img.SaveAsPng(outputPath);
     }
 
-    private static void DrawStatCard(
+    private static void DrawGlassStatCard(
         IImageProcessingContext ctx,
         FontFamily bold,
         FontFamily regular,
@@ -715,29 +968,34 @@ public class WrappedVideoGenerator
         string label,
         Color accent,
         Color textColor,
-        Color subColor)
+        Color subColor,
+        float alpha)
     {
-        ctx.Fill(Color.FromRgba(15, 23, 42, 185), new RectangularPolygon(x, y, w, h));
-        ctx.Fill(accent, new RectangularPolygon(x, y, w, 10));
+        if (alpha <= 0.01f) return;
+        DrawGlassCard(ctx, x, y, w, h, 26f, alpha);
+
+        // Soft glowing top accent bar inside card
+        var bar = BuildRoundedRectPath(x + 36f, y + 20f, w - 72f, 8f, 4f);
+        ctx.Fill(WithAlpha(accent, alpha), bar);
 
         var valOpts = new RichTextOptions(bold.CreateFont(84))
         {
-            Origin = new PointF(x + (w / 2f), y + (h * 0.44f)),
+            Origin = new PointF(x + (w / 2f), y + (h * 0.47f)),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        ctx.DrawText(valOpts, value, textColor);
+        ctx.DrawText(valOpts, value, WithAlpha(textColor, alpha));
 
-        var lblOpts = new RichTextOptions(regular.CreateFont(28))
+        var lblOpts = new RichTextOptions(regular.CreateFont(27))
         {
-            Origin = new PointF(x + (w / 2f), y + (h * 0.76f)),
+            Origin = new PointF(x + (w / 2f), y + (h * 0.78f)),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        ctx.DrawText(lblOpts, label, subColor);
+        ctx.DrawText(lblOpts, label, WithAlpha(subColor, alpha));
     }
 
-    private static void DrawHighlightBox(
+    private static void DrawGlassHighlightBox(
         IImageProcessingContext ctx,
         FontFamily bold,
         FontFamily regular,
@@ -750,16 +1008,20 @@ public class WrappedVideoGenerator
         string subText,
         Color accent,
         Color textColor,
-        Color subColor)
+        Color subColor,
+        float alpha)
     {
-        ctx.Fill(Color.FromRgba(15, 23, 42, 185), new RectangularPolygon(x, y, w, h));
-        ctx.Fill(accent, new RectangularPolygon(x, y, 12, h));
+        if (alpha <= 0.01f) return;
+        DrawGlassCard(ctx, x, y, w, h, 26f, alpha);
 
-        ctx.DrawText(kicker, bold.CreateFont(28), accent, new PointF(x + 48, y + 42));
-        ctx.DrawText(mainText, bold.CreateFont(54), textColor, new PointF(x + 48, y + 115));
+        var strip = BuildRoundedRectPath(x + 24f, y + 36f, 10f, h - 72f, 5f);
+        ctx.Fill(WithAlpha(accent, alpha), strip);
+
+        ctx.DrawText(kicker, bold.CreateFont(26), WithAlpha(accent, alpha), new PointF(x + 60, y + 46));
+        ctx.DrawText(mainText, bold.CreateFont(52), WithAlpha(textColor, alpha), new PointF(x + 60, y + 115));
         if (!string.IsNullOrWhiteSpace(subText))
         {
-            ctx.DrawText(subText, regular.CreateFont(30), subColor, new PointF(x + 48, y + 205));
+            ctx.DrawText(subText, regular.CreateFont(29), WithAlpha(subColor, alpha), new PointF(x + 60, y + 205));
         }
     }
 
@@ -788,21 +1050,111 @@ public class WrappedVideoGenerator
         return img;
     }
 
-    private static void DrawAccentCircles(Image<Rgba32> img, Color c1, Color c2)
+    private static void DrawAmbientAuras(Image<Rgba32> img, Color c1, Color c2, float phase)
     {
         var p1 = c1.ToPixel<Rgba32>();
         var p2 = c2.ToPixel<Rgba32>();
-        var soft1 = Color.FromRgba(p1.R, p1.G, p1.B, 34);
-        var soft2 = Color.FromRgba(p2.R, p2.G, p2.B, 28);
+        var drift = (phase - 0.5f) * 60f;
 
         img.Mutate(ctx =>
         {
-            ctx.Fill(soft1, new EllipsePolygon(img.Width * 0.88f, img.Height * 0.14f, img.Width * 0.28f));
-            ctx.Fill(soft2, new EllipsePolygon(img.Width * 0.10f, img.Height * 0.90f, img.Width * 0.25f));
+            // Layered soft radial-like concentric glows
+            ctx.Fill(Color.FromRgba(p1.R, p1.G, p1.B, 18), new EllipsePolygon((img.Width * 0.86f) - drift, (img.Height * 0.16f) + (drift * 0.5f), img.Width * 0.34f));
+            ctx.Fill(Color.FromRgba(p1.R, p1.G, p1.B, 28), new EllipsePolygon((img.Width * 0.86f) - drift, (img.Height * 0.16f) + (drift * 0.5f), img.Width * 0.21f));
+
+            ctx.Fill(Color.FromRgba(p2.R, p2.G, p2.B, 16), new EllipsePolygon((img.Width * 0.12f) + drift, (img.Height * 0.88f) - (drift * 0.4f), img.Width * 0.30f));
+            ctx.Fill(Color.FromRgba(p2.R, p2.G, p2.B, 24), new EllipsePolygon((img.Width * 0.12f) + drift, (img.Height * 0.88f) - (drift * 0.4f), img.Width * 0.18f));
         });
     }
 
-    private async Task EncodeSlidesToMp4Async(
+    private async Task<bool> TryEncodeWithXfadeAsync(
+        List<SlideSequenceManifest> slides,
+        string outputMp4Path,
+        int slideDurationSeconds,
+        string transitionStyle,
+        CancellationToken cancellationToken)
+    {
+        var ffmpegPath = _mediaEncoder.EncoderPath;
+        if (string.IsNullOrWhiteSpace(ffmpegPath) || slides.Count == 0)
+        {
+            return false;
+        }
+
+        var tempOutput = outputMp4Path + ".tmp.mp4";
+        if (File.Exists(tempOutput))
+        {
+            File.Delete(tempOutput);
+        }
+
+        var args = new StringBuilder();
+        args.Append("-y ");
+
+        for (int i = 0; i < slides.Count; i++)
+        {
+            args.Append($"-f concat -safe 0 -i \"{slides[i].ConcatFilePath}\" ");
+        }
+
+        double totalDuration = slides.Count == 1
+            ? slideDurationSeconds
+            : (slides.Count * slideDurationSeconds) - ((slides.Count - 1) * TransitionDurationSeconds);
+
+        args.Append(string.Format(
+            CultureInfo.InvariantCulture,
+            "-f lavfi -t {0:0.###} -i anullsrc=channel_layout=stereo:sample_rate=48000 ",
+            totalDuration));
+
+        // Build filter_complex with smooth xfade transitions + gentle fade-in/out
+        var fc = new StringBuilder();
+        for (int i = 0; i < slides.Count; i++)
+        {
+            fc.Append($"[{i}:v]fps=30,format=yuv420p,settb=AVTB[v{i}];");
+        }
+
+        string currentLabel = "[v0]";
+        if (slides.Count > 1)
+        {
+            for (int i = 1; i < slides.Count; i++)
+            {
+                double offset = (i * slideDurationSeconds) - (i * TransitionDurationSeconds);
+                string transition = ResolveTransitionName(transitionStyle, i - 1);
+                string nextLabel = $"[xf{i}]";
+                fc.Append(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0}[v{1}]xfade=transition={2}:duration={3:0.###}:offset={4:0.###}{5};",
+                    currentLabel,
+                    i,
+                    transition,
+                    TransitionDurationSeconds,
+                    offset,
+                    nextLabel));
+                currentLabel = nextLabel;
+            }
+        }
+
+        double fadeOutStart = Math.Max(0.5, totalDuration - 0.65);
+        fc.Append(string.Format(
+            CultureInfo.InvariantCulture,
+            "{0}fade=t=in:st=0:d=0.45,fade=t=out:st={1:0.###}:d=0.65,format=yuv420p[vout]",
+            currentLabel,
+            fadeOutStart));
+
+        args.Append($"-filter_complex \"{fc}\" ");
+        args.Append($"-map \"[vout]\" -map {slides.Count}:a ");
+        args.Append("-c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -r 30 ");
+        args.Append($"-c:a aac -b:a 128k -shortest -movflags +faststart \"{tempOutput}\"");
+
+        var (exitCode, stderr) = await RunFfmpegAsync(ffmpegPath, args.ToString(), cancellationToken).ConfigureAwait(false);
+        if (exitCode != 0 || !File.Exists(tempOutput))
+        {
+            _logger.LogWarning("FFmpeg xfade pass failed (exit {Code}): {Stderr}", exitCode, stderr);
+            return false;
+        }
+
+        File.Move(tempOutput, outputMp4Path, overwrite: true);
+        return true;
+    }
+
+    private async Task EncodeSimpleConcatAsync(
         List<string> slidePaths,
         string outputMp4Path,
         int slideDurationSeconds,
@@ -824,13 +1176,11 @@ public class WrappedVideoGenerator
         var sb = new StringBuilder();
         foreach (var slide in slidePaths)
         {
-            var escaped = slide.Replace("\\", "/").Replace("'", "'\\''");
-            sb.AppendLine($"file '{escaped}'");
+            sb.AppendLine($"file '{EscapeConcatPath(slide)}'");
             sb.AppendLine($"duration {slideDurationSeconds}");
         }
 
-        var lastEscaped = slidePaths[^1].Replace("\\", "/").Replace("'", "'\\''");
-        sb.AppendLine($"file '{lastEscaped}'");
+        sb.AppendLine($"file '{EscapeConcatPath(slidePaths[^1])}'");
         await File.WriteAllTextAsync(concatPath, sb.ToString(), cancellationToken).ConfigureAwait(false);
 
         var totalSeconds = slidePaths.Count * slideDurationSeconds;
@@ -840,10 +1190,25 @@ public class WrappedVideoGenerator
             $"-c:v libx264 -preset veryfast -tune stillimage -pix_fmt yuv420p -r 30 " +
             $"-c:a aac -b:a 128k -shortest -movflags +faststart \"{tempOutput}\"";
 
+        var (exitCode, stderr) = await RunFfmpegAsync(ffmpegPath, args, cancellationToken).ConfigureAwait(false);
+        if (exitCode != 0 || !File.Exists(tempOutput))
+        {
+            _logger.LogError("FFmpeg failed (exit {Code}): {Stderr}", exitCode, stderr);
+            throw new InvalidOperationException($"FFmpeg failed with exit code {exitCode}.");
+        }
+
+        File.Move(tempOutput, outputMp4Path, overwrite: true);
+    }
+
+    private static async Task<(int ExitCode, string Stderr)> RunFfmpegAsync(
+        string ffmpegPath,
+        string arguments,
+        CancellationToken cancellationToken)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = ffmpegPath,
-            Arguments = args,
+            Arguments = arguments,
             UseShellExecute = false,
             RedirectStandardError = true,
             RedirectStandardOutput = true,
@@ -854,15 +1219,24 @@ public class WrappedVideoGenerator
         var stderrTask = proc.StandardError.ReadToEndAsync(cancellationToken);
         await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
         var stderr = await stderrTask.ConfigureAwait(false);
-
-        if (proc.ExitCode != 0 || !File.Exists(tempOutput))
-        {
-            _logger.LogError("FFmpeg failed (exit {Code}): {Stderr}", proc.ExitCode, stderr);
-            throw new InvalidOperationException($"FFmpeg failed with exit code {proc.ExitCode}.");
-        }
-
-        File.Move(tempOutput, outputMp4Path, overwrite: true);
+        return (proc.ExitCode, stderr);
     }
+
+    private static string ResolveTransitionName(string style, int index)
+    {
+        var s = (style ?? "auto").Trim().ToLowerInvariant();
+        return s switch
+        {
+            "fade" => "fade",
+            "smoothleft" => "smoothleft",
+            "smoothup" => "smoothup",
+            "dissolve" => "dissolve",
+            "circleopen" => "circleopen",
+            _ => AutoTransitions[index % AutoTransitions.Length]
+        };
+    }
+
+    private static string EscapeConcatPath(string path) => path.Replace("\\", "/").Replace("'", "'\\''");
 
     private static FontFamily LoadEmbeddedFont(FontCollection fonts, string fileName) =>
         TryLoadEmbeddedFont(fonts, fileName)
