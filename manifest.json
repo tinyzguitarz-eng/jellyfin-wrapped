@@ -8,12 +8,20 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.2.0",
+        "changelog": "v0.4.2-beta.1: Continuous living background motion throughout the entire video (zero freeze during slide holds) across all background modes (Curated Per-Slide, Custom Gradient, and Solid Color).",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.4.2-beta.1/jellyfin-wrapped_0.4.2.0-beta.1.zip",
+        "checksum": "8a6dc43e6b1b18b44d71b9dedb47b400",
+        "timestamp": "2026-12-14T13:03:01Z"
+      },
+      {
         "version": "0.4.1.0",
-        "changelog": "v0.4.1-beta.1: Low-memory single-stream animated transition encoder (fixes Docker FFmpeg OOM) with full Apple Music Replay-style frosted glass card animations, animated counters & bars, and smooth slide/crossfade transitions.",
+        "changelog": "v0.4.1-beta.1: Low-memory single-stream animated transition encoder with Apple Music Replay-style frosted glass cards and transitions.",
         "targetAbi": "12.0.0.0",
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.4.1-beta.1/jellyfin-wrapped_0.4.1.0-beta.1.zip",
-        "checksum": "7763365b3700962f4eeb96b0167f86b6",
-        "timestamp": "2026-12-14T12:52:49Z"
+        "checksum": "ce941bd2a95736345dc4882ef59d0a0c",
+        "timestamp": "2026-12-14T12:52:45Z"
       },
       {
         "version": "0.3.1.0",
@@ -22,14 +30,6 @@
         "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.3.1-beta.1/jellyfin-wrapped_0.3.1.0-beta.1.zip",
         "checksum": "6f7e04d727ec56b9606f89f74cf57ff5",
         "timestamp": "2026-12-12T19:30:10Z"
-      },
-      {
-        "version": "0.2.6.0",
-        "changelog": "v0.2.6-beta.1: Fix Jellyfin 12 playback and multi-user channel isolation.",
-        "targetAbi": "12.0.0.0",
-        "sourceUrl": "https://github.com/tinyzguitarz-eng/jellyfin-wrapped/releases/download/v0.2.6-beta.1/jellyfin-wrapped_0.2.6.0-beta.1.zip",
-        "checksum": "a5eef40f91771b67bc6e65c8f851e834",
-        "timestamp": "2026-12-11T21:33:53Z"
       }
     ]
   }
