@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using Jellyfin.Plugin.Wrapped.Configuration;
 using Jellyfin.Plugin.Wrapped.Models;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.MediaEncoding;
 using Microsoft.Extensions.Logging;
 using SixLabors.Fonts;
@@ -45,6 +46,7 @@ public class WrappedVideoGenerator
     private readonly IMediaEncoder _mediaEncoder;
     private readonly TracearrClient _tracearrClient;
     private readonly WrappedStatsService _statsService;
+    private readonly IUserManager? _userManager;
     private readonly ILogger<WrappedVideoGenerator> _logger;
 
     private readonly Dictionary<string, (FontFamily Regular, FontFamily Bold)> _fontPairs;
@@ -87,11 +89,13 @@ public class WrappedVideoGenerator
         IMediaEncoder mediaEncoder,
         TracearrClient tracearrClient,
         WrappedStatsService statsService,
-        ILogger<WrappedVideoGenerator> logger)
+        ILogger<WrappedVideoGenerator> logger,
+        IUserManager? userManager = null)
     {
         _mediaEncoder = mediaEncoder;
         _tracearrClient = tracearrClient;
         _statsService = statsService;
+        _userManager = userManager;
         _logger = logger;
 
         var fonts = new FontCollection();
@@ -232,10 +236,13 @@ public class WrappedVideoGenerator
         string slideKey,
         WrappedThemeSettings? themeOverride = null,
         int previewWidth = 960,
-        float animProgress = 1.0f)
+        float animProgress = 1.0f,
+        Image<Rgba32>? avatarOverride = null)
     {
         var theme = themeOverride ?? Plugin.Instance?.Configuration.Theme ?? new WrappedThemeSettings();
-        using var img = RenderSingleSlideImage(stats, slideKey, theme, Math.Clamp(animProgress, 0f, 1f));
+        using var loadedAvatar = avatarOverride is null ? TryLoadUserAvatar(stats.JellyfinUserId) : null;
+        var effectiveAvatar = avatarOverride ?? loadedAvatar;
+        using var img = RenderSingleSlideImage(stats, slideKey, theme, Math.Clamp(animProgress, 0f, 1f), 0.0, effectiveAvatar);
 
         if (previewWidth > 0 && previewWidth < SlideWidth)
         {
@@ -307,9 +314,11 @@ public class WrappedVideoGenerator
             var animStyle = (theme.AnimationStyle ?? "replay").Trim().ToLowerInvariant();
             var videoPath = GetVideoPath(year, userId);
 
+            using var userAvatar = TryLoadUserAvatar(userId);
+
             if (animStyle == "classic")
             {
-                var stillPaths = RenderStillSlides(stats, slideKeys, slidesDir, theme);
+                var stillPaths = RenderStillSlides(stats, slideKeys, slidesDir, theme, userAvatar);
                 await EncodeSimpleConcatAsync(stillPaths, videoPath, slideDuration, cancellationToken).ConfigureAwait(false);
             }
             else
@@ -322,6 +331,7 @@ public class WrappedVideoGenerator
                     theme,
                     slideDuration,
                     useCardAnimations,
+                    userAvatar,
                     cancellationToken).ConfigureAwait(false);
 
                 await EncodeTimelineConcatAsync(timelineConcatPath, totalSeconds, videoPath, cancellationToken).ConfigureAwait(false);
@@ -419,14 +429,15 @@ public class WrappedVideoGenerator
         UserWrappedStats stats,
         List<string> slideKeys,
         string slidesDir,
-        WrappedThemeSettings theme)
+        WrappedThemeSettings theme,
+        Image<Rgba32>? userAvatar = null)
     {
         var paths = new string[slideKeys.Count];
         var parallelOpts = new ParallelOptions { MaxDegreeOfParallelism = 2 };
         Parallel.For(0, slideKeys.Count, parallelOpts, i =>
         {
             var path = System.IO.Path.Combine(slidesDir, $"slide_{i + 1:D2}_{slideKeys[i]}.png");
-            using var img = RenderSingleSlideImage(stats, slideKeys[i], theme, 1.0f);
+            using var img = RenderSingleSlideImage(stats, slideKeys[i], theme, 1.0f, 0.0, userAvatar);
             img.SaveAsPng(path);
             paths[i] = path;
         });
@@ -444,6 +455,7 @@ public class WrappedVideoGenerator
         WrappedThemeSettings theme,
         int slideDurationSeconds,
         bool animateEntrance,
+        Image<Rgba32>? userAvatar,
         CancellationToken cancellationToken)
     {
         var parallelOpts = new ParallelOptions
@@ -471,7 +483,7 @@ public class WrappedVideoGenerator
             // Pre-render the first frame of this slide at its live timeline timestamp
             var firstProgress = animateEntrance ? (1f / EntranceFrames) : 1.0f;
             var slideStartPath = NextFramePath($"s{s}_start");
-            using (var startImg = RenderSingleSlideImage(stats, key, theme, firstProgress, slideStartTime))
+            using (var startImg = RenderSingleSlideImage(stats, key, theme, firstProgress, slideStartTime, userAvatar))
             {
                 startImg.SaveAsPng(slideStartPath);
             }
@@ -522,7 +534,7 @@ public class WrappedVideoGenerator
                     float progress = (f + 1) / (float)EntranceFrames;
                     double tSec = entranceStartTime + (f * AnimFrameDuration);
                     var ep = System.IO.Path.Combine(slidesDir, $"s{s}_ent_{f + 1:D2}.png");
-                    using var img = RenderSingleSlideImage(stats, key, theme, progress, tSec);
+                    using var img = RenderSingleSlideImage(stats, key, theme, progress, tSec, userAvatar);
                     img.SaveAsPng(ep);
                     entrancePaths[f] = ep;
                 });
@@ -551,7 +563,7 @@ public class WrappedVideoGenerator
             {
                 double tSec = holdStartTime + (h * actualHoldStep);
                 var hp = System.IO.Path.Combine(slidesDir, $"s{s}_hold_{h + 1:D3}.png");
-                using var img = RenderSingleSlideImage(stats, key, theme, 1.0f, tSec);
+                using var img = RenderSingleSlideImage(stats, key, theme, 1.0f, tSec, userAvatar);
                 img.SaveAsPng(hp);
                 holdPaths[h] = hp;
             });
@@ -670,11 +682,17 @@ public class WrappedVideoGenerator
             : 1f - (MathF.Pow((-2f * t) + 2f, 3f) / 2f);
     }
 
-    private Image<Rgba32> RenderSingleSlideImage(UserWrappedStats stats, string slideKey, WrappedThemeSettings theme, float animProgress, double timeSec = 0.0)
+    private Image<Rgba32> RenderSingleSlideImage(
+        UserWrappedStats stats,
+        string slideKey,
+        WrappedThemeSettings theme,
+        float animProgress,
+        double timeSec = 0.0,
+        Image<Rgba32>? userAvatar = null)
     {
         return slideKey.ToLowerInvariant() switch
         {
-            WrappedCardKeys.Intro => RenderIntroSlide(stats, theme, animProgress, timeSec),
+            WrappedCardKeys.Intro => RenderIntroSlide(stats, theme, animProgress, timeSec, userAvatar),
             WrappedCardKeys.Overview => RenderOverviewSlide(stats, theme, animProgress, timeSec),
             WrappedCardKeys.TopShows => RenderRankedSlide(
                 $"YOUR TOP SHOWS OF {stats.Year}",
@@ -700,7 +718,7 @@ public class WrappedVideoGenerator
                 timeSec),
             WrappedCardKeys.TopGenres => RenderGenresPieSlide(stats, theme, animProgress, timeSec),
             WrappedCardKeys.Habits => RenderHabitsSlide(stats, theme, animProgress, timeSec),
-            WrappedCardKeys.Outro => RenderOutroSlide(stats, theme, animProgress, timeSec),
+            WrappedCardKeys.Outro => RenderOutroSlide(stats, theme, animProgress, timeSec, userAvatar),
             _ => RenderEmptySlide(stats, theme, animProgress, timeSec)
         };
     }
@@ -957,7 +975,7 @@ public class WrappedVideoGenerator
         img.Mutate(ctx => ctx.Fill(Color.FromRgba(p.R, p.G, p.B, 14), new EllipsePolygon(x, y, img.Width * 0.38f)));
     }
 
-    private Image<Rgba32> RenderIntroSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p, double timeSec)
+    private Image<Rgba32> RenderIntroSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p, double timeSec, Image<Rgba32>? userAvatar = null)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
@@ -965,18 +983,26 @@ public class WrappedVideoGenerator
         var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
         var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#3B0764"), defaultAccent, timeSec, out var accent);
 
-        var pBadge = Stagger(p, 0.00f, 0.45f);
-        var pYear = Stagger(p, 0.12f, 0.55f);
-        var pGreet = Stagger(p, 0.35f, 0.50f);
+        var pAvatar = Stagger(p, 0.00f, 0.45f);
+        var pBadge = Stagger(p, 0.08f, 0.45f);
+        var pYear = Stagger(p, 0.16f, 0.55f);
+        var pGreet = Stagger(p, 0.36f, 0.50f);
         var pFooter = Stagger(p, 0.55f, 0.45f);
 
         img.Mutate(ctx =>
         {
+            // User profile picture (circular avatar with glowing accent ring)
+            if (pAvatar > 0.01f)
+            {
+                var avatarY = 172f + ((1f - pAvatar) * 32f);
+                DrawUserAvatar(ctx, userAvatar, stats.Username, bold, SlideWidth / 2f, avatarY, 168, accent, textColor, pAvatar);
+            }
+
             // Pill badge
             if (pBadge > 0.01f)
             {
-                var pillY = (SlideHeight * 0.25f) + ((1f - pBadge) * 35f);
-                var pill = BuildRoundedRectPath((SlideWidth - 460f) / 2f, pillY - 32f, 460f, 64f, 32f);
+                var pillY = 315f + ((1f - pBadge) * 32f);
+                var pill = BuildRoundedRectPath((SlideWidth - 460f) / 2f, pillY - 30f, 460f, 60f, 30f);
                 ctx.Fill(WithAlpha(accent, 0.22f * pBadge), pill);
                 ctx.Draw(WithAlpha(accent, 0.65f * pBadge), 2f, pill);
                 DrawCenteredText(ctx, "JELLYFIN WRAPPED", bold.CreateFont(30), WithAlpha(accent, pBadge), pillY);
@@ -985,13 +1011,13 @@ public class WrappedVideoGenerator
             if (pYear > 0.01f)
             {
                 var yearSize = 185f + (25f * pYear);
-                var yearY = (SlideHeight * 0.46f) + ((1f - pYear) * 55f);
+                var yearY = 515f + ((1f - pYear) * 55f);
                 DrawCenteredText(ctx, stats.Year.ToString(CultureInfo.InvariantCulture), bold.CreateFont(yearSize), WithAlpha(textColor, pYear), yearY);
             }
 
             if (pGreet > 0.01f)
             {
-                var greetY = (SlideHeight * 0.67f) + ((1f - pGreet) * 40f);
+                var greetY = 725f + ((1f - pGreet) * 40f);
                 DrawCenteredText(ctx, $"Hey {stats.Username}, ready to relive your year?", regular.CreateFont(46), WithAlpha(subColor, pGreet), greetY);
             }
 
@@ -1427,7 +1453,7 @@ public class WrappedVideoGenerator
         }
     }
 
-    private Image<Rgba32> RenderOutroSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p, double timeSec)
+    private Image<Rgba32> RenderOutroSlide(UserWrappedStats stats, WrappedThemeSettings theme, float p, double timeSec, Image<Rgba32>? userAvatar = null)
     {
         var (regular, bold) = ResolveFonts(theme);
         var textColor = ParseColorOrDefault(theme.TextColor, Color.White);
@@ -1435,17 +1461,27 @@ public class WrappedVideoGenerator
         var defaultAccent = ParseColorOrDefault(theme.AccentColor, Color.ParseHex("#C084FC"));
         var img = CreateSlideBackground(SlideWidth, SlideHeight, theme, Color.ParseHex("#0B0F1A"), Color.ParseHex("#1E1B4B"), defaultAccent, timeSec, out var accent, WrappedCardKeys.Outro);
 
-        var pTitle = Stagger(p, 0.00f, 0.45f);
-        var pCard = Stagger(p, 0.20f, 0.55f);
+        var pAvatar = Stagger(p, 0.00f, 0.45f);
+        var pTitle = Stagger(p, 0.08f, 0.45f);
+        var pCard = Stagger(p, 0.22f, 0.55f);
         var pSign = Stagger(p, 0.48f, 0.50f);
 
         img.Mutate(ctx =>
         {
-            DrawCenteredText(ctx, $"THAT'S A WRAP ON {stats.Year}!", bold.CreateFont(74), WithAlpha(textColor, pTitle), 230 + ((1f - pTitle) * 35f));
+            if (pAvatar > 0.01f)
+            {
+                var avatarY = 148f + ((1f - pAvatar) * 28f);
+                DrawUserAvatar(ctx, userAvatar, stats.Username, bold, SlideWidth / 2f, avatarY, 148, accent, textColor, pAvatar);
+            }
+
+            if (pTitle > 0.01f)
+            {
+                DrawCenteredText(ctx, $"THAT'S A WRAP ON {stats.Year}!", bold.CreateFont(68), WithAlpha(textColor, pTitle), 286 + ((1f - pTitle) * 32f));
+            }
 
             if (pCard > 0.01f)
             {
-                var cardY = 340 + ((1f - pCard) * 45f);
+                var cardY = 365 + ((1f - pCard) * 45f);
                 DrawGlassCard(ctx, 260, cardY, 1400, 355, 28f, pCard);
 
                 DrawCenteredText(
@@ -1468,11 +1504,153 @@ public class WrappedVideoGenerator
 
             if (pSign > 0.01f)
             {
-                DrawCenteredText(ctx, $"See you in {stats.Year + 1}, {stats.Username}!", bold.CreateFont(48), WithAlpha(accent, pSign), 820 + ((1f - pSign) * 30f));
+                DrawCenteredText(ctx, $"See you in {stats.Year + 1}, {stats.Username}!", bold.CreateFont(48), WithAlpha(accent, pSign), 855 + ((1f - pSign) * 30f));
             }
         });
 
         return img;
+    }
+
+    private Image<Rgba32>? TryLoadUserAvatar(Guid userId)
+    {
+        if (userId == Guid.Empty || _userManager is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var user = _userManager.GetUserById(userId);
+            var rawPath = user?.ProfileImage?.Path;
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                return null;
+            }
+
+            string? resolvedPath = null;
+            if (File.Exists(rawPath))
+            {
+                resolvedPath = rawPath;
+            }
+            else if (Plugin.Instance is not null)
+            {
+                var dataPath = Plugin.Instance.AppPaths.DataPath;
+                var fileName = System.IO.Path.GetFileName(rawPath);
+                string[] candidates =
+                [
+                    System.IO.Path.Combine(dataPath, rawPath.TrimStart('/', '\\')),
+                    System.IO.Path.Combine(dataPath, "users", userId.ToString("N"), fileName),
+                    System.IO.Path.Combine(dataPath, "users", userId.ToString("D"), fileName)
+                ];
+
+                resolvedPath = candidates.FirstOrDefault(File.Exists);
+            }
+
+            if (resolvedPath is null)
+            {
+                _logger.LogDebug("User {UserId} has ProfileImage.Path '{Path}', but file was not found.", userId, rawPath);
+                return null;
+            }
+
+            return Image.Load<Rgba32>(resolvedPath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to load profile image for user {UserId}", userId);
+            return null;
+        }
+    }
+
+    private static Image<Rgba32> CreateCircularAvatar(Image<Rgba32> source, int diameter)
+    {
+        Image<Rgba32> square;
+        lock (source)
+        {
+            square = source.Clone(ctx => ctx.Resize(new ResizeOptions
+            {
+                Size = new Size(diameter, diameter),
+                Mode = ResizeMode.Crop,
+                Position = AnchorPositionMode.Center
+            }));
+        }
+
+        float center = (diameter - 1) / 2f;
+        float radius = diameter / 2f;
+        square.ProcessPixelRows(accessor =>
+        {
+            for (int y = 0; y < diameter; y++)
+            {
+                var row = accessor.GetRowSpan(y);
+                float dy = y - center;
+                for (int x = 0; x < diameter; x++)
+                {
+                    float dx = x - center;
+                    float dist = MathF.Sqrt((dx * dx) + (dy * dy));
+                    if (dist >= radius)
+                    {
+                        row[x].A = 0;
+                    }
+                    else if (dist > radius - 1.5f)
+                    {
+                        float edgeAlpha = Math.Clamp((radius - dist) / 1.5f, 0f, 1f);
+                        row[x].A = (byte)Math.Round(row[x].A * edgeAlpha);
+                    }
+                }
+            }
+        });
+
+        return square;
+    }
+
+    private static void DrawUserAvatar(
+        IImageProcessingContext ctx,
+        Image<Rgba32>? avatar,
+        string username,
+        FontFamily bold,
+        float centerX,
+        float centerY,
+        int diameter,
+        Color accent,
+        Color textColor,
+        float alpha)
+    {
+        if (alpha <= 0.01f) return;
+
+        float radius = diameter / 2f;
+        var center = new PointF(centerX, centerY);
+
+        // Soft ambient glow halo behind avatar
+        ctx.Fill(WithAlpha(accent, 0.24f * alpha), new EllipsePolygon(center, radius + 16f));
+        ctx.Fill(WithAlpha(accent, 0.14f * alpha), new EllipsePolygon(center, radius + 28f));
+
+        if (avatar is not null)
+        {
+            using var circle = CreateCircularAvatar(avatar, diameter);
+            int topLeftX = (int)Math.Round(centerX - radius);
+            int topLeftY = (int)Math.Round(centerY - radius);
+            ctx.DrawImage(circle, new Point(topLeftX, topLeftY), Math.Clamp(alpha, 0f, 1f));
+        }
+        else
+        {
+            // Sleek frosted-glass circular monogram badge when user has no Jellyfin profile photo
+            ctx.Fill(Color.FromRgba(15, 23, 42, (byte)(210 * alpha)), new EllipsePolygon(center, radius));
+            ctx.Fill(WithAlpha(accent, 0.22f * alpha), new EllipsePolygon(center, radius));
+
+            var initial = string.IsNullOrWhiteSpace(username)
+                ? "?"
+                : username.Trim()[0].ToString().ToUpperInvariant();
+            var opts = new RichTextOptions(bold.CreateFont(diameter * 0.44f))
+            {
+                Origin = center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ctx.DrawText(opts, initial, WithAlpha(textColor, alpha));
+        }
+
+        // Crisp glowing accent ring + subtle inner highlight border
+        ctx.Draw(WithAlpha(accent, 0.92f * alpha), 4.5f, new EllipsePolygon(center, radius + 1.5f));
+        ctx.Draw(Color.FromRgba(255, 255, 255, (byte)(150 * alpha)), 1.5f, new EllipsePolygon(center, radius - 1f));
     }
 
     private void RenderPosterImage(string outputPath, int year, string? username, UserWrappedStats? stats, WrappedThemeSettings theme)

@@ -15,8 +15,14 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer)
     {
+        AppPaths = applicationPaths;
         Instance = this;
     }
+
+    /// <summary>
+    /// Gets the Jellyfin application paths.
+    /// </summary>
+    public IApplicationPaths AppPaths { get; }
 
     /// <summary>
     /// Gets the current plugin instance.

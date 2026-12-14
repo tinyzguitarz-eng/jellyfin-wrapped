@@ -345,5 +345,14 @@ public class WrappedStatsServiceTests
             Assert.True(png.Length > 2000, $"Expected non-empty PNG for {artStyle}");
             Assert.Equal(0x89, png[0]);
         }
+
+        // Verify circular user profile avatar rendering on Intro and Outro cards
+        using var sampleAvatar = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(256, 256, SixLabors.ImageSharp.Color.CornflowerBlue.ToPixel<SixLabors.ImageSharp.PixelFormats.Rgba32>());
+        var introWithAvatar = generator.RenderSlidePreviewPng(stats, WrappedCardKeys.Intro, new WrappedThemeSettings { BackgroundStyle = "art_mix" }, 640, 1.0f, sampleAvatar);
+        var outroWithAvatar = generator.RenderSlidePreviewPng(stats, WrappedCardKeys.Outro, new WrappedThemeSettings { BackgroundStyle = "art_mix" }, 640, 1.0f, sampleAvatar);
+        Assert.True(introWithAvatar.Length > 2000);
+        Assert.True(outroWithAvatar.Length > 2000);
+        Assert.Equal(0x89, introWithAvatar[0]);
+        Assert.Equal(0x89, outroWithAvatar[0]);
     }
 }
