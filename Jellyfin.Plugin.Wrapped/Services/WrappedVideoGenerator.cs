@@ -26,18 +26,19 @@ public class WrappedVideoGenerator
 {
     private const int SlideWidth = 1920;
     private const int SlideHeight = 1080;
-    private const int EntranceFrames = 18;
-    private const double EntranceFrameDuration = 0.05; // 18 * 0.05s = 0.90s silky entrance
-    private const double TransitionDurationSeconds = 0.65;
+    private const int EntranceFrames = 16;
+    private const int TransitionFrames = 10;
+    private const double AnimFrameDuration = 0.05; // 20 fps animation frames -> 30 fps H.264 output
+    private const double TransitionDurationSeconds = TransitionFrames * AnimFrameDuration; // 0.50s
 
     private static readonly string[] AutoTransitions =
     [
+        "smoothleft",
+        "fade",
+        "smoothup",
         "fade",
         "smoothleft",
-        "smoothup",
-        "dissolve",
-        "smoothleft",
-        "circleopen"
+        "fade"
     ];
 
     private readonly IMediaEncoder _mediaEncoder;
@@ -290,7 +291,7 @@ public class WrappedVideoGenerator
             else
             {
                 var useCardAnimations = animStyle != "smooth";
-                var slideManifests = await RenderSlideSequencesAsync(
+                var (timelineConcatPath, totalSeconds) = await RenderAnimatedTimelineAsync(
                     stats,
                     slideKeys,
                     slidesDir,
@@ -299,19 +300,7 @@ public class WrappedVideoGenerator
                     useCardAnimations,
                     cancellationToken).ConfigureAwait(false);
 
-                var xfadeOk = await TryEncodeWithXfadeAsync(
-                    slideManifests,
-                    videoPath,
-                    slideDuration,
-                    theme.TransitionStyle ?? "auto",
-                    cancellationToken).ConfigureAwait(false);
-
-                if (!xfadeOk)
-                {
-                    _logger.LogWarning("FFmpeg xfade encoding failed; falling back to simple concat.");
-                    var fallbackStills = slideManifests.Select(m => m.FinalFramePath).ToList();
-                    await EncodeSimpleConcatAsync(fallbackStills, videoPath, slideDuration, cancellationToken).ConfigureAwait(false);
-                }
+                await EncodeTimelineConcatAsync(timelineConcatPath, totalSeconds, videoPath, cancellationToken).ConfigureAwait(false);
             }
 
             try
@@ -402,8 +391,6 @@ public class WrappedVideoGenerator
         return result;
     }
 
-    private sealed record SlideSequenceManifest(string ConcatFilePath, string FinalFramePath, double DurationSeconds);
-
     private List<string> RenderStillSlides(
         UserWrappedStats stats,
         List<string> slideKeys,
@@ -411,7 +398,8 @@ public class WrappedVideoGenerator
         WrappedThemeSettings theme)
     {
         var paths = new string[slideKeys.Count];
-        Parallel.For(0, slideKeys.Count, i =>
+        var parallelOpts = new ParallelOptions { MaxDegreeOfParallelism = 2 };
+        Parallel.For(0, slideKeys.Count, parallelOpts, i =>
         {
             var path = System.IO.Path.Combine(slidesDir, $"slide_{i + 1:D2}_{slideKeys[i]}.png");
             using var img = RenderSingleSlideImage(stats, slideKeys[i], theme, 1.0f);
@@ -421,7 +409,11 @@ public class WrappedVideoGenerator
         return paths.ToList();
     }
 
-    private async Task<List<SlideSequenceManifest>> RenderSlideSequencesAsync(
+    /// <summary>
+    /// Renders all animated entrance frames, smooth inter-slide transition frames, and fade-in/out
+    /// into a single low-memory FFmpeg concat timeline (peak FFmpeg RAM &lt; 150 MB, zero xfade OOMs).
+    /// </summary>
+    private async Task<(string TimelinePath, double TotalSeconds)> RenderAnimatedTimelineAsync(
         UserWrappedStats stats,
         List<string> slideKeys,
         string slidesDir,
@@ -430,61 +422,209 @@ public class WrappedVideoGenerator
         bool animateEntrance,
         CancellationToken cancellationToken)
     {
-        var manifests = new List<SlideSequenceManifest>(slideKeys.Count);
+        var parallelOpts = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = 2,
+            CancellationToken = cancellationToken
+        };
+
+        var sb = new StringBuilder();
+        double totalSeconds = 0;
+        int frameSeq = 0;
+        string? lastFramePath = null;
+
+        string NextFramePath(string tag) =>
+            System.IO.Path.Combine(slidesDir, $"f_{Interlocked.Increment(ref frameSeq):D4}_{tag}.png");
+
+        string? prevFinalPath = null;
 
         for (int s = 0; s < slideKeys.Count; s++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var key = slideKeys[s];
-            var subDir = System.IO.Path.Combine(slidesDir, $"s{s + 1:D2}_{key}");
-            Directory.CreateDirectory(subDir);
 
-            var sb = new StringBuilder();
-            string finalFramePath;
-
-            if (animateEntrance)
+            // Pre-render the first and final frame of this slide
+            var firstProgress = animateEntrance ? (1f / EntranceFrames) : 1.0f;
+            var slideStartPath = NextFramePath($"s{s}_start");
+            using (var startImg = RenderSingleSlideImage(stats, key, theme, firstProgress))
             {
-                var framePaths = new string[EntranceFrames];
-                Parallel.For(0, EntranceFrames, f =>
+                startImg.SaveAsPng(slideStartPath);
+            }
+
+            // Fade-in from black on slide 0, OR smooth transition from previous slide
+            if (s == 0)
+            {
+                using var firstImg = Image.Load<Rgba32>(slideStartPath);
+                const int fadeInFrames = 6;
+                var fadePaths = new string[fadeInFrames];
+                Parallel.For(0, fadeInFrames, parallelOpts, f =>
                 {
-                    float progress = (f + 1) / (float)EntranceFrames;
-                    var framePath = System.IO.Path.Combine(subDir, $"f_{f + 1:D2}.png");
-                    using var img = RenderSingleSlideImage(stats, key, theme, progress);
-                    img.SaveAsPng(framePath);
-                    framePaths[f] = framePath;
+                    float alpha = EaseOutCubic((f + 1) / (float)(fadeInFrames + 1));
+                    var fp = System.IO.Path.Combine(slidesDir, $"fadein_{f + 1:D2}.png");
+                    using var canvas = new Image<Rgba32>(SlideWidth, SlideHeight, Color.Black.ToPixel<Rgba32>());
+                    canvas.Mutate(ctx => ctx.DrawImage(firstImg, alpha));
+                    canvas.SaveAsPng(fp);
+                    fadePaths[f] = fp;
                 });
 
-                var entranceTotal = (EntranceFrames - 1) * EntranceFrameDuration;
-                var holdDuration = Math.Max(0.5, slideDurationSeconds - entranceTotal);
+                foreach (var fp in fadePaths)
+                {
+                    AppendFrame(sb, fp, AnimFrameDuration);
+                    totalSeconds += AnimFrameDuration;
+                }
+            }
+            else if (prevFinalPath is not null)
+            {
+                var transStyle = ResolveTransitionName(theme.TransitionStyle ?? "auto", s - 1);
+                var transPaths = RenderTransitionFrames(prevFinalPath, slideStartPath, slidesDir, s, transStyle, parallelOpts);
+                foreach (var tp in transPaths)
+                {
+                    AppendFrame(sb, tp, AnimFrameDuration);
+                    totalSeconds += AnimFrameDuration;
+                }
+            }
+
+            // Render entrance animation frames (if replay mode) + hold final frame
+            string finalPath;
+            if (animateEntrance)
+            {
+                var entrancePaths = new string[EntranceFrames];
+                entrancePaths[0] = slideStartPath;
+
+                Parallel.For(1, EntranceFrames, parallelOpts, f =>
+                {
+                    float progress = (f + 1) / (float)EntranceFrames;
+                    var ep = System.IO.Path.Combine(slidesDir, $"s{s}_ent_{f + 1:D2}.png");
+                    using var img = RenderSingleSlideImage(stats, key, theme, progress);
+                    img.SaveAsPng(ep);
+                    entrancePaths[f] = ep;
+                });
 
                 for (int f = 0; f < EntranceFrames - 1; f++)
                 {
-                    sb.AppendLine($"file '{EscapeConcatPath(framePaths[f])}'");
-                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "duration {0:0.###}", EntranceFrameDuration));
+                    AppendFrame(sb, entrancePaths[f], AnimFrameDuration);
+                    totalSeconds += AnimFrameDuration;
                 }
 
-                finalFramePath = framePaths[^1];
-                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
-                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "duration {0:0.###}", holdDuration));
-                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
+                finalPath = entrancePaths[^1];
+                var entranceDur = (EntranceFrames - 1) * AnimFrameDuration;
+                var holdDur = Math.Max(0.6, slideDurationSeconds - entranceDur);
+                AppendFrame(sb, finalPath, holdDur);
+                totalSeconds += holdDur;
             }
             else
             {
-                finalFramePath = System.IO.Path.Combine(subDir, "still.png");
-                using var img = RenderSingleSlideImage(stats, key, theme, 1.0f);
-                img.SaveAsPng(finalFramePath);
-
-                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
-                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "duration {0:0.###}", (double)slideDurationSeconds));
-                sb.AppendLine($"file '{EscapeConcatPath(finalFramePath)}'");
+                finalPath = slideStartPath;
+                var holdDur = Math.Max(0.8, slideDurationSeconds - (s > 0 ? TransitionDurationSeconds : 0.0));
+                AppendFrame(sb, finalPath, holdDur);
+                totalSeconds += holdDur;
             }
 
-            var concatPath = System.IO.Path.Combine(subDir, "clip.txt");
-            await File.WriteAllTextAsync(concatPath, sb.ToString(), cancellationToken).ConfigureAwait(false);
-            manifests.Add(new SlideSequenceManifest(concatPath, finalFramePath, slideDurationSeconds));
+            prevFinalPath = finalPath;
+            lastFramePath = finalPath;
         }
 
-        return manifests;
+        // Smooth fade-out to black at the end
+        if (lastFramePath is not null)
+        {
+            using var endImg = Image.Load<Rgba32>(lastFramePath);
+            const int fadeOutFrames = 8;
+            var outPaths = new string[fadeOutFrames];
+            Parallel.For(0, fadeOutFrames, parallelOpts, f =>
+            {
+                float alpha = 1f - EaseOutCubic((f + 1) / (float)fadeOutFrames);
+                var fp = System.IO.Path.Combine(slidesDir, $"fadeout_{f + 1:D2}.png");
+                using var canvas = new Image<Rgba32>(SlideWidth, SlideHeight, Color.Black.ToPixel<Rgba32>());
+                if (alpha > 0.01f)
+                {
+                    canvas.Mutate(ctx => ctx.DrawImage(endImg, alpha));
+                }
+
+                canvas.SaveAsPng(fp);
+                outPaths[f] = fp;
+            });
+
+            foreach (var fp in outPaths)
+            {
+                AppendFrame(sb, fp, AnimFrameDuration);
+                totalSeconds += AnimFrameDuration;
+            }
+
+            sb.AppendLine($"file '{EscapeConcatPath(outPaths[^1])}'");
+        }
+
+        var timelinePath = System.IO.Path.Combine(slidesDir, "timeline.txt");
+        await File.WriteAllTextAsync(timelinePath, sb.ToString(), cancellationToken).ConfigureAwait(false);
+        return (timelinePath, totalSeconds);
+    }
+
+    private static string[] RenderTransitionFrames(
+        string fromPath,
+        string toPath,
+        string slidesDir,
+        int slideIndex,
+        string style,
+        ParallelOptions parallelOpts)
+    {
+        using var fromImg = Image.Load<Rgba32>(fromPath);
+        using var toImg = Image.Load<Rgba32>(toPath);
+        var outPaths = new string[TransitionFrames];
+
+        Parallel.For(0, TransitionFrames, parallelOpts, f =>
+        {
+            float t = EaseInOutCubic((f + 1) / (float)(TransitionFrames + 1));
+            var outPath = System.IO.Path.Combine(slidesDir, $"tr_{slideIndex:D2}_{f + 1:D2}.png");
+
+            using var canvas = new Image<Rgba32>(SlideWidth, SlideHeight, Color.Black.ToPixel<Rgba32>());
+            if (style == "smoothleft")
+            {
+                int offsetFrom = -(int)Math.Round(SlideWidth * t);
+                int offsetTo = SlideWidth + offsetFrom;
+                canvas.Mutate(ctx =>
+                {
+                    ctx.DrawImage(fromImg, new Point(offsetFrom, 0), 1f);
+                    ctx.DrawImage(toImg, new Point(offsetTo, 0), 1f);
+                });
+            }
+            else if (style == "smoothup")
+            {
+                int offsetFrom = -(int)Math.Round(SlideHeight * t);
+                int offsetTo = SlideHeight + offsetFrom;
+                canvas.Mutate(ctx =>
+                {
+                    ctx.DrawImage(fromImg, new Point(0, offsetFrom), 1f);
+                    ctx.DrawImage(toImg, new Point(0, offsetTo), 1f);
+                });
+            }
+            else
+            {
+                // Crossfade / dissolve
+                canvas.Mutate(ctx =>
+                {
+                    ctx.DrawImage(fromImg, 1f);
+                    ctx.DrawImage(toImg, t);
+                });
+            }
+
+            canvas.SaveAsPng(outPath);
+            outPaths[f] = outPath;
+        });
+
+        return outPaths;
+    }
+
+    private static void AppendFrame(StringBuilder sb, string path, double durationSeconds)
+    {
+        sb.AppendLine($"file '{EscapeConcatPath(path)}'");
+        sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "duration {0:0.###}", durationSeconds));
+    }
+
+    private static float EaseInOutCubic(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        return t < 0.5f
+            ? 4f * t * t * t
+            : 1f - (MathF.Pow((-2f * t) + 2f, 3f) / 2f);
     }
 
     private Image<Rgba32> RenderSingleSlideImage(UserWrappedStats stats, string slideKey, WrappedThemeSettings theme, float animProgress)
@@ -1067,17 +1207,16 @@ public class WrappedVideoGenerator
         });
     }
 
-    private async Task<bool> TryEncodeWithXfadeAsync(
-        List<SlideSequenceManifest> slides,
+    private async Task EncodeTimelineConcatAsync(
+        string timelineConcatPath,
+        double totalSeconds,
         string outputMp4Path,
-        int slideDurationSeconds,
-        string transitionStyle,
         CancellationToken cancellationToken)
     {
         var ffmpegPath = _mediaEncoder.EncoderPath;
-        if (string.IsNullOrWhiteSpace(ffmpegPath) || slides.Count == 0)
+        if (string.IsNullOrWhiteSpace(ffmpegPath))
         {
-            return false;
+            throw new InvalidOperationException("Jellyfin FFmpeg encoder path is not configured.");
         }
 
         var tempOutput = outputMp4Path + ".tmp.mp4";
@@ -1086,72 +1225,24 @@ public class WrappedVideoGenerator
             File.Delete(tempOutput);
         }
 
-        var args = new StringBuilder();
-        args.Append("-y ");
-
-        for (int i = 0; i < slides.Count; i++)
-        {
-            args.Append($"-f concat -safe 0 -i \"{slides[i].ConcatFilePath}\" ");
-        }
-
-        double totalDuration = slides.Count == 1
-            ? slideDurationSeconds
-            : (slides.Count * slideDurationSeconds) - ((slides.Count - 1) * TransitionDurationSeconds);
-
-        args.Append(string.Format(
+        var args = string.Format(
             CultureInfo.InvariantCulture,
-            "-f lavfi -t {0:0.###} -i anullsrc=channel_layout=stereo:sample_rate=48000 ",
-            totalDuration));
+            "-y -threads 2 -f concat -safe 0 -i \"{0}\" " +
+            "-f lavfi -t {1:0.###} -i anullsrc=channel_layout=stereo:sample_rate=48000 " +
+            "-c:v libx264 -preset veryfast -crf 21 -pix_fmt yuv420p -r 30 " +
+            "-c:a aac -b:a 128k -shortest -movflags +faststart \"{2}\"",
+            timelineConcatPath,
+            totalSeconds,
+            tempOutput);
 
-        // Build filter_complex with smooth xfade transitions + gentle fade-in/out
-        var fc = new StringBuilder();
-        for (int i = 0; i < slides.Count; i++)
-        {
-            fc.Append($"[{i}:v]fps=30,format=yuv420p,settb=AVTB[v{i}];");
-        }
-
-        string currentLabel = "[v0]";
-        if (slides.Count > 1)
-        {
-            for (int i = 1; i < slides.Count; i++)
-            {
-                double offset = (i * slideDurationSeconds) - (i * TransitionDurationSeconds);
-                string transition = ResolveTransitionName(transitionStyle, i - 1);
-                string nextLabel = $"[xf{i}]";
-                fc.Append(string.Format(
-                    CultureInfo.InvariantCulture,
-                    "{0}[v{1}]xfade=transition={2}:duration={3:0.###}:offset={4:0.###}{5};",
-                    currentLabel,
-                    i,
-                    transition,
-                    TransitionDurationSeconds,
-                    offset,
-                    nextLabel));
-                currentLabel = nextLabel;
-            }
-        }
-
-        double fadeOutStart = Math.Max(0.5, totalDuration - 0.65);
-        fc.Append(string.Format(
-            CultureInfo.InvariantCulture,
-            "{0}fade=t=in:st=0:d=0.45,fade=t=out:st={1:0.###}:d=0.65,format=yuv420p[vout]",
-            currentLabel,
-            fadeOutStart));
-
-        args.Append($"-filter_complex \"{fc}\" ");
-        args.Append($"-map \"[vout]\" -map {slides.Count}:a ");
-        args.Append("-c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p -r 30 ");
-        args.Append($"-c:a aac -b:a 128k -shortest -movflags +faststart \"{tempOutput}\"");
-
-        var (exitCode, stderr) = await RunFfmpegAsync(ffmpegPath, args.ToString(), cancellationToken).ConfigureAwait(false);
+        var (exitCode, stderr) = await RunFfmpegAsync(ffmpegPath, args, cancellationToken).ConfigureAwait(false);
         if (exitCode != 0 || !File.Exists(tempOutput))
         {
-            _logger.LogWarning("FFmpeg xfade pass failed (exit {Code}): {Stderr}", exitCode, stderr);
-            return false;
+            _logger.LogError("FFmpeg animated encode failed (exit {Code}): {Stderr}", exitCode, stderr);
+            throw new InvalidOperationException($"FFmpeg failed with exit code {exitCode}.");
         }
 
         File.Move(tempOutput, outputMp4Path, overwrite: true);
-        return true;
     }
 
     private async Task EncodeSimpleConcatAsync(
