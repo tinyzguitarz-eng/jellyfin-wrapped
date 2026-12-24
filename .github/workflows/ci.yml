@@ -1,0 +1,22 @@
+name: Build & Test
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build & run unit tests
+        run: dotnet test Jellyfin.Plugin.Wrapped.Tests/Jellyfin.Plugin.Wrapped.Tests.csproj -c Release --verbosity normal
