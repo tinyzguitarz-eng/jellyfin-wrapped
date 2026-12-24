@@ -1,7 +1,9 @@
 version: 2
 updates:
   - package-ecosystem: "nuget"
-    directory: "/"
+    directories:
+      - "/Jellyfin.Plugin.Wrapped"
+      - "/Jellyfin.Plugin.Wrapped.Tests"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 3
@@ -27,3 +29,12 @@ updates:
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-patch"
+
+  # Keep GitHub Actions workflows up to date via PRs.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
